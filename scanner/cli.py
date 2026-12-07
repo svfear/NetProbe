@@ -18,12 +18,13 @@ def parse_args(args: List[str]) -> argparse.Namespace:
     port_group.add_argument('-p', '--ports', help="Port specification (e.g. '80', '1-1024', '22,80,443').")
     port_group.add_argument('--top-ports', type=int, help='Scan the specified number of top common ports (default top 100 if no ports specified).')
     technique_group = parser.add_argument_group('Scan Techniques')
-    technique_group.add_argument('-sT', action='store_true', dest='scan_tcp_connect', help='Perform a TCP Connect Scan (Default, no elevated privileges needed).')
-    technique_group.add_argument('-sS', action='store_true', dest='scan_tcp_syn', help='Perform a TCP SYN Scan (Requires elevated privileges, uses Scapy).')
-    technique_group.add_argument('-sU', action='store_true', dest='scan_udp', help='Perform a UDP Scan (Uses protocol-specific probes for high accuracy).')
+    technique_exclusive = technique_group.add_mutually_exclusive_group()
+    technique_exclusive.add_argument('-sT', action='store_true', dest='scan_tcp_connect', help='Perform a TCP Connect Scan (Default, no elevated privileges needed).')
+    technique_exclusive.add_argument('-sS', action='store_true', dest='scan_tcp_syn', help='Perform a TCP SYN Scan (Requires elevated privileges, uses Scapy).')
+    technique_exclusive.add_argument('-sU', action='store_true', dest='scan_udp', help='Perform a UDP Scan (Uses protocol-specific probes for high accuracy).')
     timing_group = parser.add_argument_group('Timing & Performance')
     timing_group.add_argument('-T', '--timing', type=int, choices=[0, 1, 2, 3, 4, 5], default=3, help='Timing profile: 0 (paranoid) to 5 (insane) (default: 3).')
-    timing_group.add_argument('--timeout', type=float, help='Override default timeout for port probes (seconds).')
+    timing_group.add_argument('--timeout', type=float, help='Fixed timeout for every port probe in seconds (overrides the timing profile and disables the adaptive RTT estimate).')
     timing_group.add_argument('--rate-limit', type=float, help='Maximum connections/packets per second.')
     timing_group.add_argument('--retries', type=int, default=1, help='Number of port scan retries (default: 1).')
     service_group = parser.add_argument_group('Service & Version Detection')
@@ -65,13 +66,14 @@ def main(args_list: Optional[List[str]]=None) -> None:
     else:
         top_count = args.top_ports if args.top_ports else 100
         ports = get_top_ports(top_count)
-    technique = ScanTechnique.TCP_CONNECT
     if args.scan_tcp_syn:
         technique = ScanTechnique.TCP_SYN
     elif args.scan_udp:
         technique = ScanTechnique.UDP
+    else:
+        technique = ScanTechnique.TCP_CONNECT
     import asyncio
-    orchestrator = ScanOrchestrator(targets=resolved_targets, ports=ports, technique=technique, timing_level=args.timing, rate_limit=args.rate_limit, retries=args.retries, show_progress=True, service_detection=args.service_version, tls_inspection=args.tls_info)
+    orchestrator = ScanOrchestrator(targets=resolved_targets, ports=ports, technique=technique, timing_level=args.timing, rate_limit=args.rate_limit, retries=args.retries, show_progress=True, service_detection=args.service_version, tls_inspection=args.tls_info, timeout=args.timeout)
     cmd_line = ' '.join(sys.argv)
     from .output import TableFormatter, JSONFormatter, CSVFormatter, HTMLFormatter
     try:

@@ -51,7 +51,6 @@ coverage.xml
 .rules
 .pytest_cache/
 .pytest_cache
-tests/
 
 
 # Translations

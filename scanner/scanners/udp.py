@@ -4,7 +4,7 @@ import socket
 import time
 from typing import Optional
 from . import BaseScanner
-from ..models import PortResult, PortStatus, ScanProtocol
+from ..models import PortResult, PortStatus, ScanProtocol, ScanTechnique
 logger = logging.getLogger(__name__)
 DNS_PROBE = b'\x124\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x03www\x06google\x03com\x00\x00\x01\x00\x01'
 NTP_PROBE = b'\xe3' + b'\x00' * 47
@@ -22,6 +22,8 @@ def get_udp_probe(port: int) -> bytes:
 
 class UDPScanner(BaseScanner):
 
+    effective_technique = ScanTechnique.UDP
+
     def __init__(self, retries: int=2):
         self.retries = retries
 
@@ -38,6 +40,11 @@ class UDPScanner(BaseScanner):
             sock.setblocking(False)
             try:
                 sock.connect((host, port))
+                if sock.getsockname()[:2] == sock.getpeername()[:2]:
+                    status = PortStatus.CLOSED
+                    reason = 'self-connection (own ephemeral socket)'
+                    sock.close()
+                    break
                 await asyncio.get_running_loop().sock_sendall(sock, payload)
                 recv_coro = asyncio.get_running_loop().sock_recv(sock, 512)
                 response = await asyncio.wait_for(recv_coro, timeout=timeout)

@@ -42,10 +42,11 @@ class TokenBucketRateLimiter:
 
 class ScanOrchestrator:
 
-    def __init__(self, targets: List[str], ports: List[int], technique: ScanTechnique=ScanTechnique.TCP_CONNECT, timing_level: int=3, rate_limit: Optional[float]=None, retries: int=1, show_progress: bool=True, service_detection: bool=False, tls_inspection: bool=False):
+    def __init__(self, targets: List[str], ports: List[int], technique: ScanTechnique=ScanTechnique.TCP_CONNECT, timing_level: int=3, rate_limit: Optional[float]=None, retries: int=1, show_progress: bool=True, service_detection: bool=False, tls_inspection: bool=False, timeout: Optional[float]=None):
         self.targets = targets
         self.ports = ports
         self.technique = technique
+        self.timeout_override = timeout
         self.timing_profile = TIMING_PROFILES[timing_level]
         self.rate_limit = rate_limit
         self.retries = retries
@@ -62,6 +63,7 @@ class ScanOrchestrator:
             self.scanner = UDPScanner(retries=retries)
         else:
             raise ValueError(f'Unknown scan technique: {technique}')
+        self.effective_technique = getattr(self.scanner, 'effective_technique', technique)
         self._detector: Optional[ServiceDetector] = None
 
     def _get_detector(self) -> ServiceDetector:
@@ -80,7 +82,7 @@ class ScanOrchestrator:
         return None
 
     async def scan(self, command_line: str='') -> ScanReport:
-        report = ScanReport(targets=self.targets, ports=self.ports, technique=self.technique, command_line=command_line)
+        report = ScanReport(targets=self.targets, ports=self.ports, technique=self.effective_technique, command_line=command_line)
         logger.info(f'Starting {self.technique.value} scan against {len(self.targets)} target(s)...')
         resolved_targets: Dict[str, str] = {}
         for target in self.targets:
@@ -94,6 +96,8 @@ class ScanOrchestrator:
             report.end_time = datetime.now(timezone.utc)
             return report
         timing_trackers = {ip: AdaptiveTiming(self.timing_profile) for ip in resolved_targets.values()}
+        host_gates = {ip: asyncio.Lock() for ip in resolved_targets.values()}
+        host_started = {ip: False for ip in resolved_targets.values()}
         tasks = []
         for target, ip in resolved_targets.items():
             for port in self.ports:
@@ -104,10 +108,13 @@ class ScanOrchestrator:
             tracker = timing_trackers[ip]
             if self.limiter:
                 await self.limiter.wait()
-            if self.timing_profile.host_delay > 0:
-                await asyncio.sleep(self.timing_profile.host_delay)
+            if self.timing_profile.host_delay > 0 and not host_started[ip]:
+                async with host_gates[ip]:
+                    if not host_started[ip]:
+                        host_started[ip] = True
+                        await asyncio.sleep(self.timing_profile.host_delay)
             async with self.semaphore:
-                timeout = tracker.get_timeout()
+                timeout = self.timeout_override if self.timeout_override is not None else tracker.get_timeout()
                 logger.debug(f'Scanning {ip}:{port} with timeout {timeout:.2f}s')
                 result = await self.scanner.scan_port(ip, port, timeout)
                 if result.rtt is not None and result.status == PortStatus.OPEN:

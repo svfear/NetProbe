@@ -48,6 +48,10 @@ def is_valid_target_spec(spec: str) -> bool:
         return True
     except ValueError:
         pass
+    # A dotted quad of digits that is not a valid address must not slip through
+    # as a "hostname" and fail later at resolve time.
+    if re.fullmatch(r'[0-9.]+', spec):
+        return False
     hostname_regex = '^(?:[a-zA-Z0-9](?:[a-zA-Z0-9\\-]{0,61}[a-zA-Z0-9])?\\.)*[a-zA-Z0-9](?:[a-zA-Z0-9\\-]{0,61}[a-zA-Z0-9])?$'
     if re.match(hostname_regex, spec):
         return True

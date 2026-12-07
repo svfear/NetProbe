@@ -4,7 +4,7 @@ import socket
 import time
 from typing import Optional
 from . import BaseScanner
-from ..models import PortResult, PortStatus, ScanProtocol
+from ..models import PortResult, PortStatus, ScanProtocol, ScanTechnique
 logger = logging.getLogger(__name__)
 try:
     from scapy.all import IP, TCP, sr1, send, RandShort
@@ -23,7 +23,26 @@ def check_raw_socket_privilege() -> bool:
         logger.debug(f'Raw socket check failed with OS error: {e}')
         return False
 
+def _is_self_connection(writer) -> bool:
+    """True when a loopback connect() met one of our own outbound sockets.
+
+    On 127.0.0.0/8 the kernel can complete a TCP simultaneous open between two
+    of the scanner's own sockets, which looks exactly like an open port. The
+    local and remote address of such a socket are identical.
+    """
+    try:
+        local = writer.get_extra_info('sockname')
+        peer = writer.get_extra_info('peername')
+    except Exception:
+        return False
+    if not local or not peer:
+        return False
+    return local[0] == peer[0] and local[1] == peer[1]
+
+
 class TCPConnectScanner(BaseScanner):
+
+    effective_technique = ScanTechnique.TCP_CONNECT
 
     def __init__(self, retries: int=1):
         self.retries = retries
@@ -40,6 +59,15 @@ class TCPConnectScanner(BaseScanner):
                 conn = asyncio.open_connection(host, port)
                 reader, writer = await asyncio.wait_for(conn, timeout=timeout)
                 rtt = time.perf_counter() - start_time
+                if _is_self_connection(writer):
+                    status = PortStatus.CLOSED
+                    reason = 'self-connection (own ephemeral socket)'
+                    try:
+                        writer.close()
+                        await writer.wait_closed()
+                    except Exception:
+                        pass
+                    break
                 status = PortStatus.OPEN
                 reason = 'connection established'
                 try:
@@ -77,6 +105,7 @@ class TCPSYNScanner(BaseScanner):
         self.has_scapy = SCAPY_AVAILABLE
         self.has_privilege = check_raw_socket_privilege()
         self.fallback_scanner = TCPConnectScanner(retries=retries)
+        self.effective_technique = ScanTechnique.TCP_SYN if (self.has_scapy and self.has_privilege) else ScanTechnique.TCP_CONNECT
         if not self.has_scapy:
             logger.warning('Scapy is not installed. SYN scan will fallback to TCP Connect scan.')
         elif not self.has_privilege:
