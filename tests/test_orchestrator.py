@@ -74,3 +74,11 @@ def test_adaptive_timeout_clamps_to_the_profile():
     assert tracker.get_timeout() >= profile.min_timeout
     tracker.update_rtt(30.0)
     assert tracker.get_timeout() <= profile.max_timeout
+
+
+def test_the_probe_limit_is_enforced():
+    """Regression: a mistyped CIDR expanded into a task list that took the
+    machine down instead of reporting an error."""
+    with pytest.raises(ValueError) as excinfo:
+        ScanOrchestrator(targets=['10.0.0.1'] * 2000, ports=list(range(1, 200)), show_progress=False)
+    assert 'above the' in str(excinfo.value)

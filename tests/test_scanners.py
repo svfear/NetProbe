@@ -101,3 +101,61 @@ def test_syn_scanner_reports_syn_when_privileged(monkeypatch):
     monkeypatch.setattr(tcp_module, "SCAPY_AVAILABLE", True)
     scanner = TCPSYNScanner()
     assert scanner.effective_technique.value == "TCP SYN"
+
+
+# --- SYN scan response handling -------------------------------------------
+
+from scapy.all import ICMP, IP, TCP
+from scanner.scanners.tcp import classify_syn_response
+
+
+def _tcp_packet(port, sport, flags='SA', ack=12345):
+    return IP(src='10.0.0.1', dst='10.0.0.5') / TCP(sport=port, dport=sport, flags=flags, ack=ack)
+
+
+def test_syn_ack_from_the_probed_port_is_open():
+    status, reason = classify_syn_response(_tcp_packet(22, 40000), 22, 40000)
+    assert status == PortStatus.OPEN
+    assert 'syn-ack' in reason
+
+
+def test_a_reply_from_another_conversation_is_ignored():
+    """Regression: any SYN-ACK that arrived during the wait used to count as an
+    open port, including one belonging to a different conversation."""
+    assert classify_syn_response(IP(src='10.0.0.9') / TCP(sport=443, dport=40000, flags='SA'), 22, 40000) is None
+    assert classify_syn_response(IP(src='10.0.0.1') / TCP(sport=22, dport=40001, flags='SA'), 22, 40000) is None
+
+
+def test_rst_is_closed():
+    status, _ = classify_syn_response(_tcp_packet(22, 40000, flags='RA'), 22, 40000)
+    assert status == PortStatus.CLOSED
+
+
+def test_icmp_unreachable_is_filtered():
+    status, reason = classify_syn_response(IP() / ICMP(type=3, code=3), 22, 40000)
+    assert status == PortStatus.FILTERED
+    assert 'unreachable' in reason
+
+
+def test_no_response_is_not_an_answer():
+    assert classify_syn_response(None, 22, 40000) is None
+
+
+async def test_syn_scan_ignores_unrelated_traffic(monkeypatch):
+    scanner = TCPSYNScanner.__new__(TCPSYNScanner)
+    scanner.retries = 0
+    scanner.has_scapy = True
+    scanner.has_privilege = True
+    monkeypatch.setattr(scanner, '_scapy_syn_probe', lambda host, port, timeout, sport: IP() / TCP(sport=443, dport=sport, flags='SA'))
+    result = await scanner.scan_port('10.0.0.1', 22, 0.01)
+    assert result.status == PortStatus.FILTERED
+
+
+def test_rst_teardown_carries_the_acknowledgement(monkeypatch):
+    """Regression: the RST went out with seq 0, which targets often ignore."""
+    sent = {}
+    monkeypatch.setattr(tcp_module, 'send', lambda packet, **kwargs: sent.update(seq=int(packet[TCP].seq), flags=str(packet[TCP].flags)))
+    scanner = TCPSYNScanner.__new__(TCPSYNScanner)
+    scanner._scapy_send_rst('10.0.0.1', 22, 40000, 12345)
+    assert sent['seq'] == 12345
+    assert 'R' in sent['flags']

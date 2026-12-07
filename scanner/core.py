@@ -16,6 +16,10 @@ except ImportError:
     HAS_RICH = False
 logger = logging.getLogger(__name__)
 
+# One scan materialises every (host, port) probe up front, so the ceiling is
+# what a single process can actually hold rather than what a typo can ask for.
+MAX_TOTAL_PROBES = 250000
+
 class TokenBucketRateLimiter:
 
     def __init__(self, rate: float):
@@ -47,6 +51,9 @@ class ScanOrchestrator:
         self.ports = ports
         self.technique = technique
         self.timeout_override = timeout
+        total_probes = len(targets) * len(ports)
+        if total_probes > MAX_TOTAL_PROBES:
+            raise ValueError(f'{len(targets)} target(s) x {len(ports)} port(s) is {total_probes:,} probes, above the {MAX_TOTAL_PROBES:,} limit for one run; narrow the port list or split the targets')
         self.timing_profile = TIMING_PROFILES[timing_level]
         self.rate_limit = rate_limit
         self.retries = retries
@@ -83,7 +90,7 @@ class ScanOrchestrator:
 
     async def scan(self, command_line: str='') -> ScanReport:
         report = ScanReport(targets=self.targets, ports=self.ports, technique=self.effective_technique, command_line=command_line)
-        logger.info(f'Starting {self.technique.value} scan against {len(self.targets)} target(s)...')
+        logger.info(f'Starting {report.technique.value} scan against {len(self.targets)} target(s)...')
         resolved_targets: Dict[str, str] = {}
         for target in self.targets:
             ip = await self._resolve_target(target)

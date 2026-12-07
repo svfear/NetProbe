@@ -1,0 +1,43 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Test
+        run: pytest -q --cov=scanner --cov-report=term-missing
+
+      # The signature database is package data. A wheel without it installs
+      # cleanly and then reports "unknown" for every service, so the build is
+      # checked here rather than discovered by a user.
+      - name: Build the wheel and check it carries the fingerprint database
+        run: |
+          pip wheel . --no-deps -w dist
+          python - <<'PY'
+          import glob, sys, zipfile
+          wheel = glob.glob('dist/*.whl')[0]
+          names = zipfile.ZipFile(wheel).namelist()
+          if not any(name.endswith('data/fingerprints.yaml') for name in names):
+              sys.exit('fingerprints.yaml is missing from ' + wheel)
+          print(wheel, 'carries the fingerprint database')
+          PY

@@ -2,15 +2,21 @@ import asyncio
 import logging
 import socket
 import time
-from typing import Optional
+from typing import Optional, Tuple
 from . import BaseScanner
 from ..models import PortResult, PortStatus, ScanProtocol, ScanTechnique
 logger = logging.getLogger(__name__)
 try:
-    from scapy.all import IP, TCP, sr1, send, RandShort
+    from scapy.all import IP, TCP, ICMP, sr1, send, RandShort
     SCAPY_AVAILABLE = True
 except ImportError:
     SCAPY_AVAILABLE = False
+
+SYN_FLAG = 0x02
+ACK_FLAG = 0x10
+RST_FLAG = 0x04
+SYN_ACK = SYN_FLAG | ACK_FLAG
+
 
 def check_raw_socket_privilege() -> bool:
     try:
@@ -22,6 +28,7 @@ def check_raw_socket_privilege() -> bool:
     except OSError as e:
         logger.debug(f'Raw socket check failed with OS error: {e}')
         return False
+
 
 def _is_self_connection(writer) -> bool:
     """True when a loopback connect() met one of our own outbound sockets.
@@ -38,6 +45,33 @@ def _is_self_connection(writer) -> bool:
     if not local or not peer:
         return False
     return local[0] == peer[0] and local[1] == peer[1]
+
+
+def classify_syn_response(response, port: int, sport: int) -> Optional[Tuple[PortStatus, str]]:
+    """Decide what a packet received while waiting for a SYN-ACK means.
+
+    Returns None when the packet is not part of this probe. ``sr1`` hands back
+    whatever arrives first, and on a busy host that is often a packet from
+    some other conversation; treating it as an answer is how a SYN scan
+    invents open ports.
+    """
+    if response is None:
+        return None
+    if response.haslayer(TCP):
+        tcp_layer = response.getlayer(TCP)
+        if tcp_layer.sport != port or tcp_layer.dport != sport:
+            return None
+        flags = int(tcp_layer.flags)
+        if flags & SYN_ACK == SYN_ACK:
+            return (PortStatus.OPEN, 'syn-ack received')
+        if flags & RST_FLAG:
+            return (PortStatus.CLOSED, 'rst received')
+        return None
+    if response.haslayer(ICMP):
+        icmp_layer = response.getlayer(ICMP)
+        if icmp_layer.type == 3:
+            return (PortStatus.FILTERED, f'icmp destination unreachable (type {icmp_layer.type}, code {icmp_layer.code})')
+    return None
 
 
 class TCPConnectScanner(BaseScanner):
@@ -98,6 +132,7 @@ class TCPConnectScanner(BaseScanner):
                 break
         return PortResult(port=port, protocol=ScanProtocol.TCP, status=status, rtt=rtt, reason=reason)
 
+
 class TCPSYNScanner(BaseScanner):
 
     def __init__(self, retries: int=1):
@@ -121,31 +156,20 @@ class TCPSYNScanner(BaseScanner):
         while attempt <= self.retries:
             attempt += 1
             start_time = time.perf_counter()
+            sport = RandShort()
             try:
-                response = await asyncio.to_thread(self._scapy_syn_probe, host, port, timeout)
+                response = await asyncio.to_thread(self._scapy_syn_probe, host, port, timeout, sport)
                 rtt = time.perf_counter() - start_time
-                if response is None:
+                classified = classify_syn_response(response, port, sport)
+                if classified is None:
                     status = PortStatus.FILTERED
                     reason = f'no response (timeout after {attempt} attempts)'
                     continue
-                if response.haslayer(TCP):
-                    tcp_layer = response.getlayer(TCP)
-                    flags = tcp_layer.flags
-                    if flags & 18 == 18:
-                        status = PortStatus.OPEN
-                        reason = 'syn-ack received'
-                        await asyncio.to_thread(self._scapy_send_rst, host, port, tcp_layer.sport)
-                        break
-                    elif flags & 4 or flags & 20:
-                        status = PortStatus.CLOSED
-                        reason = 'rst received'
-                        break
-                elif response.haslayer('ICMP'):
-                    icmp_layer = response.getlayer('ICMP')
-                    if icmp_layer.type == 3:
-                        status = PortStatus.FILTERED
-                        reason = f'icmp destination unreachable (type {icmp_layer.type}, code {icmp_layer.code})'
-                        break
+                status, reason = classified
+                if status == PortStatus.OPEN:
+                    ack = int(response.getlayer(TCP).ack)
+                    await asyncio.to_thread(self._scapy_send_rst, host, port, sport, ack)
+                break
             except Exception as e:
                 rtt = time.perf_counter() - start_time
                 status = PortStatus.FILTERED
@@ -153,11 +177,16 @@ class TCPSYNScanner(BaseScanner):
                 break
         return PortResult(port=port, protocol=ScanProtocol.TCP, status=status, rtt=rtt, reason=reason)
 
-    def _scapy_syn_probe(self, host: str, port: int, timeout: float):
-        sport = RandShort()
+    def _scapy_syn_probe(self, host: str, port: int, timeout: float, sport: int):
         packet = IP(dst=host) / TCP(sport=sport, dport=port, flags='S')
         return sr1(packet, timeout=timeout, verbose=0)
 
-    def _scapy_send_rst(self, host: str, port: int, sport: int) -> None:
-        rst_packet = IP(dst=host) / TCP(sport=sport, dport=port, flags='R')
+    def _scapy_send_rst(self, host: str, port: int, sport: int, seq: int) -> None:
+        """Tear the half-open connection down.
+
+        The RST has to carry the sequence number the server expects, which is
+        the acknowledgement it just sent; a RST with seq 0 is often ignored and
+        leaves the handshake sitting in the target's connection table.
+        """
+        rst_packet = IP(dst=host) / TCP(sport=sport, dport=port, flags='R', seq=seq)
         send(rst_packet, verbose=0)

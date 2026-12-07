@@ -5,6 +5,7 @@ import time
 from typing import Optional
 from . import BaseScanner
 from ..models import PortResult, PortStatus, ScanProtocol, ScanTechnique
+from ..utils.text import clean_remote_text
 logger = logging.getLogger(__name__)
 DNS_PROBE = b'\x124\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x03www\x06google\x03com\x00\x00\x01\x00\x01'
 NTP_PROBE = b'\xe3' + b'\x00' * 47
@@ -53,8 +54,8 @@ class UDPScanner(BaseScanner):
                 reason = 'received response'
                 banner = response.hex()
                 try:
-                    decoded = response.decode('utf-8', errors='ignore').strip()
-                    if any((c.isprintable() for c in decoded)):
+                    decoded = clean_remote_text(response.decode('utf-8', errors='ignore'))
+                    if decoded:
                         banner = decoded
                 except Exception:
                     pass

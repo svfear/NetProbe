@@ -2,6 +2,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Dict, List, Optional, Any
+from . import __version__
 
 class PortStatus(str, Enum):
     OPEN = 'open'
@@ -65,7 +66,7 @@ class ScanReport:
     end_time: Optional[datetime] = None
     hosts: Dict[str, HostResult] = field(default_factory=dict)
     command_line: str = ''
-    scanner_version: str = '1.0.0'
+    scanner_version: str = __version__
 
     @property
     def duration(self) -> float:

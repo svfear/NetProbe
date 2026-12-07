@@ -4,6 +4,7 @@ from typing import Optional
 from ..models import PortResult, PortStatus
 from .fingerprints import FingerprintDB, MatchResult, Probe
 from .tls_inspector import inspect_tls
+from ..utils.text import clean_remote_text
 logger = logging.getLogger(__name__)
 TLS_PORTS = {443, 465, 636, 853, 993, 995, 3389, 5061, 8443}
 
@@ -100,9 +101,11 @@ class ServiceDetector:
 
     @staticmethod
     def _apply_match(port_result: PortResult, match: MatchResult) -> None:
-        port_result.service_name = match.service
+        # Every value here came out of a regex over a remote banner. Flatten it
+        # to one printable line before it can reach a terminal or a report.
+        port_result.service_name = clean_remote_text(match.service) or 'unknown'
         if match.product:
-            port_result.product = match.product
+            port_result.product = clean_remote_text(match.product)
         if match.version:
-            port_result.version = match.version
+            port_result.version = clean_remote_text(match.version)
         port_result.confidence = match.confidence

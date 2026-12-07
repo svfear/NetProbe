@@ -81,3 +81,15 @@ def test_probe_payload_substitutes_host():
 def test_connect_scanner_reports_its_effective_technique():
     assert TCPConnectScanner().effective_technique == ScanTechnique.TCP_CONNECT
     assert UDPScanner().effective_technique == ScanTechnique.UDP
+
+
+def test_applying_a_match_flattens_hostile_text():
+    """A banner reaches product/version through a regex capture group, so the
+    values must be made safe where they enter the model."""
+    from scanner.services.detector import ServiceDetector
+    from scanner.services.fingerprints import MatchResult
+    port_result = PortResult(port=22, protocol=ScanProtocol.TCP, status=PortStatus.OPEN)
+    ServiceDetector._apply_match(port_result, MatchResult(service='ssh', product='a\x1b]0;x\x07b', version='v' * 500))
+    assert '\x1b' not in port_result.product
+    assert '\x07' not in port_result.product
+    assert len(port_result.version) <= 200

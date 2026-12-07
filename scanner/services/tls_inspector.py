@@ -1,9 +1,41 @@
 import asyncio
 import logging
+import os
 import ssl
+import tempfile
 from typing import Optional
 from ..models import TLSInfo
+from ..utils.text import clean_remote_text
 logger = logging.getLogger(__name__)
+
+def _decode_peer_certificate(ssl_object) -> dict:
+    """Return the peer certificate as a dict.
+
+    With verification disabled, getpeercert() returns an empty dict, so the
+    DER form has to be decoded separately. _test_decode_cert is CPython's own
+    decoder and the only way to read a certificate without adding a
+    dependency; when it is unavailable the caller falls back to a placeholder.
+    """
+    der = ssl_object.getpeercert(binary_form=True)
+    if not der:
+        return {}
+    decoder = getattr(ssl._ssl, '_test_decode_cert', None)
+    if decoder is None:
+        return {}
+    fd, path = tempfile.mkstemp(suffix='.pem')
+    try:
+        with os.fdopen(fd, 'w') as handle:
+            handle.write(ssl.DER_cert_to_PEM_cert(der))
+        return decoder(path)
+    except Exception as e:
+        logger.debug(f'Could not decode peer certificate: {e}')
+        return {}
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
 
 async def inspect_tls(host: str, port: int, timeout: float=5.0) -> Optional[TLSInfo]:
     ctx = ssl.create_default_context()
@@ -16,19 +48,19 @@ async def inspect_tls(host: str, port: int, timeout: float=5.0) -> Optional[TLSI
         ssl_object = transport.get_extra_info('ssl_object')
         tls_info = TLSInfo(subject='', issuer='')
         if ssl_object:
-            cert = ssl_object.getpeercert(binary_form=False)
+            cert = ssl_object.getpeercert(binary_form=False) or _decode_peer_certificate(ssl_object)
             if cert:
-                tls_info.subject = _format_dn(cert.get('subject', ()))
-                tls_info.issuer = _format_dn(cert.get('issuer', ()))
+                tls_info.subject = clean_remote_text(_format_dn(cert.get('subject', ())), 300)
+                tls_info.issuer = clean_remote_text(_format_dn(cert.get('issuer', ())), 300)
                 tls_info.sans = _extract_sans(cert)
             else:
                 der_cert = ssl_object.getpeercert(binary_form=True)
                 if der_cert:
                     tls_info.subject = '(certificate present, details unavailable without verification)'
-            tls_info.tls_version = ssl_object.version() or ''
+            tls_info.tls_version = clean_remote_text(ssl_object.version()) or ''
             cipher_info = ssl_object.cipher()
             if cipher_info:
-                tls_info.cipher_suite = cipher_info[0]
+                tls_info.cipher_suite = clean_remote_text(cipher_info[0]) or ''
         writer.close()
         try:
             await writer.wait_closed()
@@ -62,6 +94,6 @@ def _format_dn(dn_tuple: tuple) -> str:
 
 def _extract_sans(cert: dict) -> list:
     sans = []
-    for san_type, san_value in cert.get('subjectAltName', ()):
-        sans.append(f'{san_type}:{san_value}')
+    for san_type, san_value in list(cert.get('subjectAltName', ()))[:20]:
+        sans.append(clean_remote_text(f'{san_type}:{san_value}', 120) or '')
     return sans

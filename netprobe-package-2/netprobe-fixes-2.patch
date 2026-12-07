@@ -1,0 +1,1817 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+new file mode 100644
+index 0000000..9bb759e
+--- /dev/null
++++ b/.github/workflows/ci.yml
+@@ -0,0 +1,43 @@
++name: tests
++
++on:
++  push:
++    branches: [main]
++  pull_request:
++
++jobs:
++  test:
++    runs-on: ubuntu-latest
++    strategy:
++      fail-fast: false
++      matrix:
++        python-version: ["3.10", "3.11", "3.12"]
++    steps:
++      - uses: actions/checkout@v4
++
++      - uses: actions/setup-python@v5
++        with:
++          python-version: ${{ matrix.python-version }}
++
++      - name: Install
++        run: |
++          python -m pip install --upgrade pip
++          pip install -e ".[dev]"
++
++      - name: Test
++        run: pytest -q --cov=scanner --cov-report=term-missing
++
++      # The signature database is package data. A wheel without it installs
++      # cleanly and then reports "unknown" for every service, so the build is
++      # checked here rather than discovered by a user.
++      - name: Build the wheel and check it carries the fingerprint database
++        run: |
++          pip wheel . --no-deps -w dist
++          python - <<'PY'
++          import glob, sys, zipfile
++          wheel = glob.glob('dist/*.whl')[0]
++          names = zipfile.ZipFile(wheel).namelist()
++          if not any(name.endswith('data/fingerprints.yaml') for name in names):
++              sys.exit('fingerprints.yaml is missing from ' + wheel)
++          print(wheel, 'carries the fingerprint database')
++          PY
+diff --git a/README.md b/README.md
+index d0fa938..43bbe3c 100644
+--- a/README.md
++++ b/README.md
+@@ -1,10 +1,10 @@
+ # NetProbe
+ 
+-![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue) ![Licence: MIT](https://img.shields.io/badge/licence-MIT-green) ![Last commit](https://img.shields.io/github/last-commit/svfear/NetProbe)
++![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue) ![Licence: MIT](https://img.shields.io/badge/licence-MIT-green) ![Last commit](https://img.shields.io/github/last-commit/svfear/NetProbe) ![tests](https://github.com/svfear/NetProbe/actions/workflows/ci.yml/badge.svg)
+ 
+ ![NetProbe](netprobe-banner.png)
+ 
+-`async` · Python 3.11+ · TCP connect, TCP SYN (root), UDP · service fingerprinting · table / JSON / CSV / HTML output
++`async` · Python 3.10+ · TCP connect, TCP SYN (root), UDP · service fingerprinting · table / JSON / CSV / HTML output
+ 
+ ![NetProbe demo](netprobe-demo.gif)
+ 
+@@ -21,12 +21,12 @@ It is not a replacement for nmap, and the benchmark below says so with numbers.
+ ## What it does
+ 
+ - **TCP connect scan** (`-sT`, the default). Plain sockets, no root needed.
+-- **TCP SYN scan** (`-sS`). Half-open via scapy, needs `CAP_NET_RAW` or root. Without it, the scanner falls back to connect scan and warns on stderr.
++- **TCP SYN scan** (`-sS`). Half-open via scapy, needs `CAP_NET_RAW` or root. Replies are matched to the probe by port before they count, and the half-open connection is torn down with the right sequence number. Without privileges the scanner falls back to connect scan, warns on stderr, and the report says which technique actually ran.
+ - **UDP scan** (`-sU`). Unprivileged, `connect()`-style. Protocol-aware payloads for DNS (53), NTP (123) and SNMP (161), a 4-byte payload everywhere else. Open / closed / open|filtered from the response, the ICMP unreachable, or the timeout.
+ - **Service and version detection** (`-sV`). Four stages: null probe, protocol probes, TLS inspection, then a port-number heuristic. Signatures live in `scanner/data/fingerprints.yaml` (7 probes, 39 match rules, 27 port hints) so a new signature does not mean touching Python.
+-- **TLS inspection** (`--tls-info`). Subject, issuer, SANs, negotiated version and cipher.
++- **TLS inspection** (`--tls-info`, which implies `-sV`). Subject, issuer, SANs, negotiated version and cipher, read from the peer certificate even though the scanner does not trust it.
+ - **Rate limiting** (`--rate-limit`). Token bucket, connections per second.
+-- **Adaptive timeouts** (`-T0`–`-T5`). Timeout follows observed RTT with a Jacobson/Karels style estimate, clamped per timing profile.
++- **Adaptive timeouts** (`-T0`–`-T5`). Timeout follows observed RTT with a Jacobson/Karels style estimate, clamped per timing profile, or a fixed `--timeout`.
+ - **Four output formats from one run**: table on stdout, plus `-oN` text, `-oJ` JSON, `-oC` CSV, `-oH` HTML.
+ 
+ ### What it deliberately does not do
+@@ -41,16 +41,18 @@ No OS fingerprinting. No host discovery (it scans every address you give it, lik
+ git clone https://github.com/svfear/NetProbe.git
+ cd NetProbe
+ python3 -m venv .venv && . .venv/bin/activate
+-pip install -e .
++pip install .
+ ```
+ 
+-Or with uv:
++Or from the checkout, editable, if you plan to change it:
+ 
+ ```bash
+-uv pip install -e .
++pip install -e .
+ ```
+ 
+-Requires Python 3.11 or newer. Dependencies: `scapy`, `pyyaml`, `rich`.
++Requires Python 3.10 or newer. Dependencies: `scapy`, `pyyaml`, `rich`.
++
++The signature database is package data, so it travels with an installed copy; `python -c "import scanner, pathlib; print(pathlib.Path(scanner.__file__).parent / 'data' / 'fingerprints.yaml')"` prints the path it loaded.
+ 
+ SYN scan (`-sS`) additionally needs raw socket access: root on Linux/macOS, Npcap plus an elevated shell on Windows. Everything else runs unprivileged.
+ 
+@@ -67,20 +69,22 @@ python3 -m scanner 192.168.1.10
+ ```
+ 
+ ```
+-╭────────────────────────────── Scan Summary ──────────────────────────────╮
+-│ NetProbe Scan Report                                                     │
+-│ Technique: TCP Connect                                                   │
+-│ Start: 2026-12-07T09:10:32.305377+00:00                                  │
+-│ End:   2026-12-07T09:10:32.526592+00:00                                  │
+-│ Duration: 0.22s                                                          │
+-│ Hosts: 1                                                                 │
+-╰──────────────────────────────────────────────────────────────────────────╯
++╭─────────────────────────────────────────────── Scan Summary ───────────────────────────────────────────────╮
++│ NetProbe Scan Report                                                                                       │
++│ Technique: TCP Connect                                                                                     │
++│ Start: 2026-12-07T09:36:11.970343+00:00                                                                    │
++│ End:   2026-12-07T09:36:12.110316+00:00                                                                    │
++│ Duration: 0.14s                                                                                            │
++│ Hosts: 1                                                                                                   │
++╰────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ 
+ Host: 127.0.0.1
+-PORT      STATE    SERVICE           PRODUCT                VERSION        CONF
+-8080      open     http              HTTP Server                            50%
+-12222     open     ssh               OpenSSH                9.6            95%
+-18080     open     unknown
++PORT      STATE     SERVICE           PRODUCT                 VERSION         CONF  REASON
++2270      open      ssh               OpenSSH                 9.6              95%  connection established
++8445      open      ssl/tls           TLS (TLSv1.3)                            55%  connection established
++                                      TLS: TLSv1.3 |
++                                      TLS_AES_256_GCM_SHA384
++                                      | CN=probe.local
+ ```
+ 
+ ---
+@@ -96,7 +100,9 @@ netprobe 10.0.0.0/24
+ netprobe -iL targets.txt
+ ```
+ 
+-**Ports**: list, range, or the built-in top-N list (top 20 or top 100).
++A line in a target file that is not a usable target is an error, not a silent skip: the scan stops and tells you which line. CIDRs are capped at 65,536 addresses and one run is capped at 250,000 probes, so a mistyped range is refused instead of eating the machine.
++
++**Ports**: list, range, or the most frequent ports.
+ 
+ ```bash
+ netprobe 10.0.0.5 -p 22,80,443
+@@ -104,7 +110,9 @@ netprobe 10.0.0.5 -p 1-1024
+ netprobe 10.0.0.5 --top-ports 50
+ ```
+ 
+-**Technique**:
++`--top-ports` takes 1 to 100 and slices one ranking (the 100 most frequently open TCP ports, from nmap-services 7.95), so asking for more ports never drops one that a smaller number scanned. The ranking is by frequency, not by usefulness: 443 is number 27, so `--top-ports 20` does not include it. For a targeted scan, write the ports out with `-p`.
++
++**Technique**: one at a time.
+ 
+ ```bash
+ netprobe 10.0.0.5 -sT      # connect scan (default)
+@@ -117,18 +125,21 @@ netprobe 10.0.0.5 -sU      # UDP
+ ```bash
+ netprobe 10.0.0.5 -p 22,80,443 -sV
+ netprobe 10.0.0.5 -p 443 -sV --tls-info
++netprobe 10.0.0.5 -p 443 --tls-info     # same thing: --tls-info implies -sV
+ ```
+ 
+ **Timing** (default `-T3`):
+ 
+-| Flag | Profile | Parallel probes | Initial timeout | Max timeout |
+-|---|---|---|---|---|
+-| `-T0` | paranoid | 1 | 15 s | 15 s |
+-| `-T1` | sneaky | 5 | 10 s | 10 s |
+-| `-T2` | polite | 25 | 5 s | 5 s |
+-| `-T3` | normal | 100 | 1.5 s | 3 s |
+-| `-T4` | aggressive | 500 | 0.5 s | 1.2 s |
+-| `-T5` | insane | 1500 | 0.3 s | 0.5 s |
++| Flag | Profile | Parallel probes | Initial timeout | Max timeout | Host delay |
++|---|---|---|---|---|---|
++| `-T0` | paranoid | 1 | 15 s | 15 s | 300 s |
++| `-T1` | sneaky | 5 | 10 s | 10 s | 15 s |
++| `-T2` | polite | 25 | 5 s | 5 s | 0.4 s |
++| `-T3` | normal | 100 | 1.5 s | 3 s | none |
++| `-T4` | aggressive | 500 | 0.5 s | 1.2 s | none |
++| `-T5` | insane | 1500 | 0.3 s | 0.5 s | none |
++
++The host delay is paid once per host, before its first probe, which is what `-T0` and `-T1` are for; a `-T0` run against three hosts sits for fifteen minutes before it sends anything. Use `--timeout` when you want one fixed timeout for every probe instead of the adaptive estimate.
+ 
+ **Rate limit and retries**:
+ 
+@@ -142,10 +153,47 @@ netprobe 10.0.0.5 -p 1-1024 --rate-limit 50 --retries 2
+ netprobe 10.0.0.5 -p 1-1024 -sV -oN report.txt -oJ report.json -oC report.csv -oH report.html
+ ```
+ 
+-The HTML report is self-contained apart from a Google Fonts link: summary cards, one card per host, a row per open port, and a TLS panel where TLS was inspected.
++The HTML report is one self-contained file: summary cards, one card per host, a row per open port, and a TLS panel where TLS was inspected. It makes no network requests when you open it, including no web fonts.
+ 
+ **Verbosity**: `-v` info, `-vv` or `--debug` debug. Progress bars and logging go to stderr, the report table to stdout, so `netprobe host -p 1-1024 > out.txt` keeps the report clean.
+ 
++`netprobe --version` prints the version.
++
++---
++
++## Reports and hostile services
++
++Everything a scanned host sends is data, not markup. Banners, `Server:` headers and certificate fields are flattened to one printable line, control characters and terminal escapes are removed, and each report escapes what it writes: HTML entities in the HTML report, plain text cells in the terminal, and a leading apostrophe on any CSV cell that a spreadsheet would otherwise treat as a formula.
++
++That matters because the scanner reads strings a stranger wrote. A service that answers `SSH-2.0-<img src=x onerror=...>` puts that text in your report as text, and a banner containing a stray `[/bold]` no longer aborts the run.
++
++---
++
++## Threat model
++
++What this scanner trusts, and what it does not.
++
++- **It trusts you.** Targets, ports, timing, output paths and the signature file
++  are yours to set. `scanner/data/fingerprints.yaml` is data, but its regexes
++  run inside the scanner, so treat it like configuration: it comes from the
++  repository, not from the internet.
++- **It does not trust the target.** Everything a scanned host sends is data:
++  banners, `Server:` headers, TLS certificate fields, ICMP messages, DNS
++  answers. None of it is executed, and none of it is interpreted as markup.
++  That is why the escaping in the previous section exists: a scanned service
++  chooses text that lands in your terminal, your HTML report and your CSV, and
++  the scanner's job is to make sure that text stays text.
++- **It does not authenticate anything.** A report records what a host claimed,
++  not what is true. A service can lie in its banner, and a firewall can lie
++  about a port being closed. Treat findings as evidence to check, not as
++  proof.
++- **It talks to nothing else.** No telemetry, no update check, no network
++  access beyond the scan you asked for. The HTML report makes no requests when
++  you open it.
++- **It is not a sandbox.** Reports are plain files on disk, and what your
++  browser does with an HTML file is your browser's business. The scanner's
++  part is to hand it nothing but escaped text.
++
+ ---
+ 
+ ## Tests
+@@ -153,9 +201,14 @@ The HTML report is self-contained apart from a Google Fonts link: summary cards,
+ ```bash
+ pip install -e ".[dev]"
+ pytest -q
++pytest -q --cov=scanner --cov-report=term-missing
+ ```
+ 
+-53 tests, no live traffic: the port and target parsers, the fingerprint matcher (including a malformed regex and the confidence ordering), the timing profiles, the connect scanner against a mocked `asyncio.open_connection` (open, refused, timeout with retries, and the loopback self-connection case), and the orchestrator (fixed timeout, host delay once per host, effective technique). CI is not set up yet.
++108 tests, 68% line coverage, no live traffic: the port, target and text sanitisers, the fingerprint matcher (including a malformed regex and the confidence ordering), the timing profiles, the connect scanner against a mocked `asyncio.open_connection` (open, refused, timeout with retries, the loopback self-connection case), the SYN response classifier, all four report formatters against hostile input, the CLI argument handling, and the orchestrator (fixed timeout, host delay once per host, effective technique, probe cap).
++
++The paths that need a live peer (UDP probing, service detection against real services, TLS against a real certificate) are exercised by hand rather than by the suite. Everything else runs in CI on every push and pull request, on Python 3.10, 3.11 and 3.12, and the workflow also builds the wheel and fails if the signature database is missing from it.
++
++---
+ 
+ ## Benchmark: NetProbe against nmap
+ 
+@@ -182,7 +235,7 @@ Both tools found the same open ports on both targets (localhost: 8080, 12222, 18
+ 
+ ### Notes on method
+ 
+-- **Why 1–32767 for the local test.** The kernel hands out ephemeral source ports from 32768–60999. A scanner connecting to `127.0.0.1` can meet its own outbound socket in a TCP simultaneous open and report a port that nothing is listening on. Stopping at 32767 removes that class of false positive. See limitations.
++- **Why 1–32767 for the local test.** The kernel hands out ephemeral source ports from 32768–60999. A connect scan across that range can meet one of its own outbound sockets in a TCP simultaneous open. The scanner now detects and reports those as closed, but the benchmark numbers were taken with the range that avoids the race entirely, so they are not flattered by the fix.
+ - **Both tools unprivileged.** Without root, nmap can only do `-sT`, which is why the comparison is connect against connect. `-sS` was not compared: it needs `CAP_NET_RAW` on both sides, which this machine did not have.
+ - **No host discovery on either side.** nmap gets `-Pn` because NetProbe does no discovery; without it nmap would ping first and the two would be measuring different things.
+ - **`-n` on nmap.** No reverse DNS, matching NetProbe, which does not do it either.
+@@ -208,7 +261,7 @@ A full 65,535-port connect sweep leaves tens of thousands of sockets in `TIME_WA
+ ## Where NetProbe is actually useful
+ 
+ - **UDP without root.** `nmap -sU` requires privileges. `netprobe -sU` does not, because it uses connected UDP sockets rather than raw ones. It is less capable than nmap's UDP scan (no ICMP rate limiting awareness, no service version detection over UDP), but it runs as an ordinary user.
+-- **One command, four report formats.** JSON, CSV, HTML and a table, from the same run, without a second pass or a conversion step.
++- **One command, four report formats.** JSON, CSV, HTML and a table, from the same run, without a second pass or a conversion step, and safe to open afterwards.
+ - **Fingerprints as data.** 39 match rules in one YAML file, each with a confidence score and a regex; adding a service is a text edit.
+ - **It is a library.** `ScanOrchestrator` takes targets, ports and a technique and returns a `ScanReport` of dataclasses. Nothing in the scan path is CLI-specific.
+ 
+@@ -216,33 +269,68 @@ A full 65,535-port connect sweep leaves tens of thousands of sockets in `TIME_WA
+ 
+ ## Known limitations
+ 
+-- **No CI.** The test suite runs locally; nothing runs it on push yet.
+ - **Service detection runs sequentially.** Open ports are fingerprinted one after another, so `-sV` on a host with many open ports is slower than it needs to be.
+ - **Protocol probes are port-gated.** The HTTP probe is only sent to ports 80, 8080, 8000, 8008, 8443, 8888, 3000, 5000 and 9000. A web server on an unusual port stays `unknown` even with `-sV`.
+ - **UDP has three protocol-specific payloads.** Everything else gets 4 zero bytes, which many UDP services ignore, so expect `open|filtered` on most of them.
+ - **Fingerprint depth.** A single null probe plus one protocol probe per port will not identify a service that needs a multi-step handshake.
++- **One run is bounded.** 65,536 targets per CIDR and 250,000 probes per run, because the scanner materialises its task list. Above that it refuses and tells you why. A bounded worker pool would remove the ceiling; it is on the roadmap.
++- **The scan is not stealthy.** Ports are probed in ascending order, the HTTP probe sends `User-Agent: NetProbe/1.0`, and there is no jitter or randomisation, so an IDS will see it and a person reading the log will recognise it. `-T0` and `-T1` slow it down; they do not disguise it.
++- **The SYN scanner's sniffer has no capture filter.** Replies are matched to the probe by port, but every packet still reaches userspace, which costs CPU on a busy host.
+ - **No IPv6, no host discovery, no OS detection, no script engine, no XML output.** See above.
+ 
+-### Fixed in this revision
++---
++
++## Fixed before the first release
+ 
+-Found while writing the benchmark and the test suite, then fixed:
++Found while writing the benchmark, the tests and this review, then fixed:
++
++**Scanning**
+ 
+ - **Phantom open ports on loopback.** A connect scan across the kernel's ephemeral range could meet one of its own outbound sockets in a TCP simultaneous open and report a port that nothing was listening on. Self-connections are now detected and reported as closed.
+ - **`--timeout` did nothing.** It is now a fixed per-probe timeout that overrides the timing profile.
+ - **`-T0`, `-T1` and `-T2` applied the host delay per port**, so `-T2` on 1,000 ports took over 400 s. The delay is now applied once per host.
+ - **A SYN scan that fell back to connect still reported "Technique: TCP SYN".** The report now shows the technique that actually ran.
++- **The SYN scan counted any packet that arrived as an answer.** Replies are now matched to the probe by source and destination port, and the teardown RST carries the acknowledgement number instead of sequence zero.
+ - **`-sT`, `-sS` and `-sU` could be combined** with the last one silently winning. They are now mutually exclusive.
++
++**Input handling**
++
+ - **`.gitignore` excluded `tests/`**, which is why the repository had no tests at all while `pyproject.toml` pointed pytest at them.
+-- **`--top-ports 100` returned 99 ports.** The list is now the actual top 100 by frequency, taken from nmap-services 7.95.
++- **`--top-ports 100` returned 99 ports**, and asking for 21 ports scanned a different set from 20, losing 443, 445, 3306, 3389 and 8080. There is now one ranking and `--top-ports` slices it; out-of-range counts are an error.
+ - **A dotted quad that is not a valid address** (`10.0.0.256`) was accepted as a hostname and failed later at resolve time. It is now rejected at parse time.
++- **A bad line in a target file was skipped silently**, so the report showed nothing for a host the user believed was scanned. It is now an error that names the line.
++- **`10.0.0.0/8` expanded to 16.7 million hosts** and took the machine down. CIDRs are capped, probes per run are capped, and IPv6 is refused with a message instead of failing at resolve time.
++
++**Reports**
++
++- **The HTML report ran whatever a scanned service sent.** Product, version, hostname and certificate fields were interpolated unescaped, so a banner could inject script into a report opened in a browser. Every field is escaped now, and the report no longer loads web fonts.
++- **A banner containing rich markup crashed the run** with `MarkupError` after the scan had finished, which also skipped every requested report file. Table cells are plain text now.
++- **Terminal escape sequences from a banner reached the terminal**, including the ones that retitle a window or write the clipboard. Control characters are stripped where remote text enters the model.
++- **CSV cells could be spreadsheet formulas.** A `Server:` header beginning `=` was written as a live formula. Cells that start with `=`, `+`, `-` or `@` are prefixed.
++- **The HTML report was missing the TLS subject, issuer and SANs** because verification is disabled, so `getpeercert()` returned an empty dict and the panel showed a placeholder. The certificate is now decoded separately.
++- **JSON output listed ports in completion order**, which made two runs of the same scan diff badly. Ports are sorted.
++
++**Project hygiene**
++
++- **No CI.** The suite now runs on every push and pull request on three Python
++  versions, and the workflow fails if the built wheel is missing the
++  signature database.
++
++**Packaging and identity**
++
++- **The wheel did not include `scanner/data/fingerprints.yaml`**, so `pip install .` produced a scanner that reported `unknown` for every service. The data file is declared as package data and the built wheel is checked.
++- **`--acknowledge-disclaimer` was parsed and never read.** A flag that looks like a consent gate and enforces nothing is worse than no flag; it was removed, and the disclaimer is printed on every run.
++- **`--tls-info` did nothing on its own**, because all detection was gated on `-sV`. It now implies `-sV`.
++- **Version, author and Python version disagreed** between `pyproject.toml`, `scanner/__init__.py`, `models.py`, the CLI banner, the README and the demo. There is one version string, one author, and Python 3.10+ everywhere, which is what the demo was recorded on.
+ 
+ ## Roadmap
+ 
+-1. CI: run the test suite on push.
+-2. Run service detection concurrently with a bounded semaphore.
+-3. Per-probe port lists for HTTP and friends, so an unusual port still gets probed.
+-4. IPv6 and host discovery.
+-5. XML output, for people who already have parsers.
++1. Run service detection concurrently with a bounded semaphore.
++2. A bounded worker pool instead of a materialised task list, so the probe ceiling can go.
++3. A capture filter on the SYN scanner's sniffer.
++4. Per-probe port lists for HTTP and friends, so an unusual port still gets probed.
++5. IPv6 and host discovery.
++6. XML output, for people who already have parsers.
+ 
+ ## Licence
+ 
+diff --git a/SECURITY.md b/SECURITY.md
+new file mode 100644
+index 0000000..95bfba7
+--- /dev/null
++++ b/SECURITY.md
+@@ -0,0 +1,41 @@
++# Security policy
++
++NetProbe scans networks, and it also parses text that strangers write. Both
++sides of that are worth reporting bugs about.
++
++## Reporting a vulnerability
++
++Open a private advisory at
++https://github.com/svfear/NetProbe/security/advisories/new, or email the
++address on the commit history. Please do not open a public issue for anything
++that could get someone hurt before it is fixed.
++
++Useful in a report:
++
++- the version (`netprobe --version`) and the Python version
++- what you scanned, or the exact banner/response that triggered it
++- the command line, and the report file if the bug is in the output
++- what you expected instead
++
++## Scope
++
++In scope:
++
++- crashes, hangs or unbounded memory use triggered by a scanned host
++- a scanned host getting code, markup, formulas or terminal escapes into a
++  report, a log line or the terminal
++- the scanner sending traffic it was not asked to send
++- anything that makes a report say something untrue about a port
++
++Out of scope:
++
++- using the scanner without permission. That is the operator's problem, not a
++  vulnerability, and it is not a supported use.
++- the absence of OS detection, IPv6, host discovery or evasion. Those are
++  documented as not implemented.
++- findings in dependencies that are already public; report them upstream.
++
++## Supported versions
++
++This is a single-maintainer project. Fixes land on `main`; there are no
++backports.
+diff --git a/pyproject.toml b/pyproject.toml
+index 79f7570..319ec67 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -1,16 +1,29 @@
+ [build-system]
+-requires = ["setuptools>=61.0.0", "wheel"]
++requires = ["setuptools>=77.0.0", "wheel"]
+ build-backend = "setuptools.build_meta"
+ 
+ [project]
+ name = "netprobe"
+-version = "1.0.0"
+-description = "A production-quality authorized network reconnaissance and port scanning tool"
++dynamic = ["version"]
++description = "Async TCP/UDP port scanner and service fingerprinter for authorised testing"
+ readme = "README.md"
+ authors = [
+-    { name = "NetProbe Contributors" }
++    { name = "Ahmed Mahmoud" }
++]
++requires-python = ">=3.10"
++license = "MIT"
++license-files = ["LICENSE"]
++keywords = ["port-scanner", "network-security", "reconnaissance", "asyncio", "service-detection"]
++classifiers = [
++    "Development Status :: 4 - Beta",
++    "Intended Audience :: Information Technology",
++    "Operating System :: OS Independent",
++    "Programming Language :: Python :: 3",
++    "Programming Language :: Python :: 3.10",
++    "Programming Language :: Python :: 3.11",
++    "Programming Language :: Python :: 3.12",
++    "Topic :: Security",
+ ]
+-requires-python = ">=3.11"
+ dependencies = [
+     "scapy>=2.5.0",
+     "pyyaml>=6.0.1",
+@@ -24,9 +37,23 @@ dev = [
+     "pytest-cov>=4.1.0",
+ ]
+ 
++[project.urls]
++Homepage = "https://github.com/svfear/NetProbe"
++Source = "https://github.com/svfear/NetProbe"
++Issues = "https://github.com/svfear/NetProbe/issues"
++
+ [project.scripts]
+ netprobe = "scanner.cli:main"
+ 
++[tool.setuptools.dynamic]
++version = { attr = "scanner.__version__" }
++
++[tool.setuptools.packages.find]
++include = ["scanner*"]
++
++[tool.setuptools.package-data]
++scanner = ["data/*.yaml"]
++
+ [tool.pytest.ini_options]
+ asyncio_mode = "auto"
+ asyncio_default_fixture_loop_scope = "function"
+diff --git a/scanner/__init__.py b/scanner/__init__.py
+index d26dbd5..b2ebe12 100644
+--- a/scanner/__init__.py
++++ b/scanner/__init__.py
+@@ -1,2 +1,2 @@
+ __version__ = '1.0.0'
+-__author__ = 'NetProbe Contributors'
++__author__ = 'Ahmed Mahmoud'
+diff --git a/scanner/cli.py b/scanner/cli.py
+index f534ed4..3f0cb15 100644
+--- a/scanner/cli.py
++++ b/scanner/cli.py
+@@ -1,22 +1,26 @@
+ import argparse
++import asyncio
+ import sys
+ from typing import List, Optional
++from . import __version__
+ from .core import ScanOrchestrator
+ from .models import ScanTechnique
+ from .utils.log import setup_logging
+-from .utils.ports import parse_ports, get_top_ports
++from .utils.ports import MAX_TOP_PORTS, parse_ports, get_top_ports
+ from .utils.targets import parse_targets
+ 
++DEFAULT_TOP_PORTS = 100
++
++
+ def parse_args(args: List[str]) -> argparse.Namespace:
+-    parser = argparse.ArgumentParser(description='NetProbe — A production-quality authorized network reconnaissance and port scanning tool.', formatter_class=argparse.RawTextHelpFormatter, epilog='Examples:\n  netprobe 192.168.1.10 -p 22,80,443\n  netprobe 10.0.0.0/24 -p 1-1024 -T4\n  netprobe targets.txt --top-ports 50\n')
+-    disclaimer = 'WARNING: This software is intended solely for use against systems and networks\nthat you own or are explicitly authorized to assess. Unauthorized scanning may\nviolate laws, regulations, organizational policies, or contractual agreements.'
+-    parser.add_argument('--acknowledge-disclaimer', action='store_true', help='Acknowledge the legal disclaimer and run the scan.')
++    parser = argparse.ArgumentParser(description='NetProbe: an async TCP/UDP port scanner and service fingerprinter, for systems you own or have written permission to test.', formatter_class=argparse.RawTextHelpFormatter, epilog='Examples:\n  netprobe 192.168.1.10 -p 22,80,443\n  netprobe 10.0.0.0/24 -p 1-1024 -T4\n  netprobe -iL targets.txt --top-ports 50\n')
++    parser.add_argument('--version', action='version', version=f'NetProbe {__version__}')
+     target_group = parser.add_argument_group('Target Selection')
+     target_group.add_argument('targets', nargs='*', help='Target IP addresses, hostnames, CIDR blocks, or files containing targets.')
+-    target_group.add_argument('-iL', '--input-file', help='Read targets from the specified file.')
++    target_group.add_argument('-iL', '--input-file', help='Read targets from the specified file, one per line (# comments allowed).')
+     port_group = parser.add_argument_group('Port Selection')
+     port_group.add_argument('-p', '--ports', help="Port specification (e.g. '80', '1-1024', '22,80,443').")
+-    port_group.add_argument('--top-ports', type=int, help='Scan the specified number of top common ports (default top 100 if no ports specified).')
++    port_group.add_argument('--top-ports', type=int, help=f'Scan the N most frequent TCP ports, 1-{MAX_TOP_PORTS} (default {DEFAULT_TOP_PORTS} when no ports are given).')
+     technique_group = parser.add_argument_group('Scan Techniques')
+     technique_exclusive = technique_group.add_mutually_exclusive_group()
+     technique_exclusive.add_argument('-sT', action='store_true', dest='scan_tcp_connect', help='Perform a TCP Connect Scan (Default, no elevated privileges needed).')
+@@ -29,7 +33,7 @@ def parse_args(args: List[str]) -> argparse.Namespace:
+     timing_group.add_argument('--retries', type=int, default=1, help='Number of port scan retries (default: 1).')
+     service_group = parser.add_argument_group('Service & Version Detection')
+     service_group.add_argument('-sV', '--service-version', action='store_true', help='Enable service and version detection.')
+-    service_group.add_argument('--tls-info', action='store_true', help='Enable TLS certificate inspection on open ports.')
++    service_group.add_argument('--tls-info', action='store_true', help='Enable TLS certificate inspection on open ports (implies -sV).')
+     output_group = parser.add_argument_group('Output Options')
+     output_group.add_argument('-oN', '--output-text', help='Write scan report in human-readable text table format to file.')
+     output_group.add_argument('-oJ', '--output-json', help='Write scan report in JSON format to file.')
+@@ -40,12 +44,13 @@ def parse_args(args: List[str]) -> argparse.Namespace:
+     log_group.add_argument('--debug', action='store_true', help='Enable full debugging logs.')
+     return parser.parse_args(args)
+ 
++
+ def main(args_list: Optional[List[str]]=None) -> None:
+     if args_list is None:
+         args_list = sys.argv[1:]
+     args = parse_args(args_list)
+     setup_logging(args.verbose, args.debug)
+-    print('\n========================================================================\n                     NetProbe Authorized Scanner v1.0.0\n========================================================================\nThis software is intended solely for use against systems and networks that\nyou own or are explicitly authorized to assess. Unauthorized scanning may\nviolate laws, regulations, organizational policies, or contractual agreements.\n========================================================================\n', file=sys.stderr)
++    print(f'\n========================================================================\n                     NetProbe Authorized Scanner v{__version__}\n========================================================================\nThis software is intended solely for use against systems and networks that\nyou own or are explicitly authorized to assess. Unauthorized scanning may\nviolate laws, regulations, organizational policies, or contractual agreements.\n========================================================================\n', file=sys.stderr)
+     target_list = list(args.targets)
+     if args.input_file:
+         target_list.append(args.input_file)
+@@ -57,23 +62,28 @@ def main(args_list: Optional[List[str]]=None) -> None:
+     except Exception as e:
+         print(f'[-] Error parsing targets: {e}', file=sys.stderr)
+         sys.exit(1)
+-    if args.ports:
+-        try:
++    try:
++        if args.ports:
++            if args.top_ports is not None:
++                print('[!] Note: -p was given, so --top-ports is ignored.', file=sys.stderr)
+             ports = parse_ports(args.ports)
+-        except Exception as e:
+-            print(f'[-] Error parsing ports: {e}', file=sys.stderr)
+-            sys.exit(1)
+-    else:
+-        top_count = args.top_ports if args.top_ports else 100
+-        ports = get_top_ports(top_count)
++        else:
++            ports = get_top_ports(args.top_ports if args.top_ports is not None else DEFAULT_TOP_PORTS)
++    except Exception as e:
++        print(f'[-] Error parsing ports: {e}', file=sys.stderr)
++        sys.exit(1)
++    technique = ScanTechnique.TCP_CONNECT
+     if args.scan_tcp_syn:
+         technique = ScanTechnique.TCP_SYN
+     elif args.scan_udp:
+         technique = ScanTechnique.UDP
+-    else:
+-        technique = ScanTechnique.TCP_CONNECT
+-    import asyncio
+-    orchestrator = ScanOrchestrator(targets=resolved_targets, ports=ports, technique=technique, timing_level=args.timing, rate_limit=args.rate_limit, retries=args.retries, show_progress=True, service_detection=args.service_version, tls_inspection=args.tls_info, timeout=args.timeout)
++    # --tls-info asks for the TLS stage of service detection, so it implies -sV.
++    service_detection = args.service_version or args.tls_info
++    try:
++        orchestrator = ScanOrchestrator(targets=resolved_targets, ports=ports, technique=technique, timing_level=args.timing, rate_limit=args.rate_limit, retries=args.retries, show_progress=True, service_detection=service_detection, tls_inspection=args.tls_info, timeout=args.timeout)
++    except ValueError as e:
++        print(f'[-] Error: {e}', file=sys.stderr)
++        sys.exit(1)
+     cmd_line = ' '.join(sys.argv)
+     from .output import TableFormatter, JSONFormatter, CSVFormatter, HTMLFormatter
+     try:
+@@ -114,5 +124,7 @@ def main(args_list: Optional[List[str]]=None) -> None:
+     except Exception as e:
+         print(f'\n[-] Critical error during scan: {e}', file=sys.stderr)
+         sys.exit(1)
++
++
+ if __name__ == '__main__':
+     main()
+diff --git a/scanner/core.py b/scanner/core.py
+index 5035bb1..33a491b 100644
+--- a/scanner/core.py
++++ b/scanner/core.py
+@@ -16,6 +16,10 @@ except ImportError:
+     HAS_RICH = False
+ logger = logging.getLogger(__name__)
+ 
++# One scan materialises every (host, port) probe up front, so the ceiling is
++# what a single process can actually hold rather than what a typo can ask for.
++MAX_TOTAL_PROBES = 250000
++
+ class TokenBucketRateLimiter:
+ 
+     def __init__(self, rate: float):
+@@ -47,6 +51,9 @@ class ScanOrchestrator:
+         self.ports = ports
+         self.technique = technique
+         self.timeout_override = timeout
++        total_probes = len(targets) * len(ports)
++        if total_probes > MAX_TOTAL_PROBES:
++            raise ValueError(f'{len(targets)} target(s) x {len(ports)} port(s) is {total_probes:,} probes, above the {MAX_TOTAL_PROBES:,} limit for one run; narrow the port list or split the targets')
+         self.timing_profile = TIMING_PROFILES[timing_level]
+         self.rate_limit = rate_limit
+         self.retries = retries
+@@ -83,7 +90,7 @@ class ScanOrchestrator:
+ 
+     async def scan(self, command_line: str='') -> ScanReport:
+         report = ScanReport(targets=self.targets, ports=self.ports, technique=self.effective_technique, command_line=command_line)
+-        logger.info(f'Starting {self.technique.value} scan against {len(self.targets)} target(s)...')
++        logger.info(f'Starting {report.technique.value} scan against {len(self.targets)} target(s)...')
+         resolved_targets: Dict[str, str] = {}
+         for target in self.targets:
+             ip = await self._resolve_target(target)
+diff --git a/scanner/models.py b/scanner/models.py
+index 203d694..b260a67 100644
+--- a/scanner/models.py
++++ b/scanner/models.py
+@@ -2,6 +2,7 @@ from dataclasses import dataclass, field
+ from datetime import datetime, timezone
+ from enum import Enum
+ from typing import Dict, List, Optional, Any
++from . import __version__
+ 
+ class PortStatus(str, Enum):
+     OPEN = 'open'
+@@ -65,7 +66,7 @@ class ScanReport:
+     end_time: Optional[datetime] = None
+     hosts: Dict[str, HostResult] = field(default_factory=dict)
+     command_line: str = ''
+-    scanner_version: str = '1.0.0'
++    scanner_version: str = __version__
+ 
+     @property
+     def duration(self) -> float:
+diff --git a/scanner/output/csv_output.py b/scanner/output/csv_output.py
+index 03d7cea..871eb15 100644
+--- a/scanner/output/csv_output.py
++++ b/scanner/output/csv_output.py
+@@ -1,6 +1,8 @@
+ import csv
+ from typing import IO
+ from ..models import ScanReport
++from ..utils.text import csv_cell
++
+ 
+ class CSVFormatter:
+ 
+@@ -8,13 +10,13 @@ class CSVFormatter:
+         writer = csv.writer(file)
+         writer.writerow(['IP', 'Hostname', 'Port', 'Protocol', 'Status', 'Service', 'Product', 'Version', 'Confidence', 'RTT', 'Reason', 'TLS Version', 'Cipher Suite', 'TLS Subject'])
+         for ip, host in report.hosts.items():
+-            hostname = host.hostname or ''
++            hostname = csv_cell(host.hostname)
+             for p in sorted(host.ports, key=lambda x: x.port):
+                 tls_version = ''
+                 tls_cipher = ''
+                 tls_subject = ''
+                 if p.tls_info:
+-                    tls_version = p.tls_info.tls_version
+-                    tls_cipher = p.tls_info.cipher_suite
+-                    tls_subject = p.tls_info.subject
+-                writer.writerow([ip, hostname, p.port, p.protocol.value, p.status.value, p.service_name, p.product or '', p.version or '', f'{p.confidence:.0f}%' if p.confidence > 0 else '', f'{p.rtt:.4f}' if p.rtt is not None else '', p.reason, tls_version, tls_cipher, tls_subject])
++                    tls_version = csv_cell(p.tls_info.tls_version)
++                    tls_cipher = csv_cell(p.tls_info.cipher_suite)
++                    tls_subject = csv_cell(p.tls_info.subject)
++                writer.writerow([csv_cell(ip), hostname, p.port, p.protocol.value, p.status.value, csv_cell(p.service_name), csv_cell(p.product), csv_cell(p.version), f'{p.confidence:.0f}%' if p.confidence > 0 else '', f'{p.rtt:.4f}' if p.rtt is not None else '', csv_cell(p.reason), tls_version, tls_cipher, tls_subject])
+diff --git a/scanner/output/html_output.py b/scanner/output/html_output.py
+index db562d0..cee7653 100644
+--- a/scanner/output/html_output.py
++++ b/scanner/output/html_output.py
+@@ -1,6 +1,7 @@
+ from datetime import datetime, timezone
+ from typing import IO
+ from ..models import ScanReport, PortStatus
++from ..utils.text import html_escape
+ 
+ class HTMLFormatter:
+ 
+@@ -14,15 +15,15 @@ class HTMLFormatter:
+         total_open_ports = sum((sum((1 for p in h.ports if p.status == PortStatus.OPEN)) for h in report.hosts.values()))
+         hosts_html = ''
+         for ip, host in report.hosts.items():
+-            hostname_str = f" <span class='hostname'>({host.hostname})</span>" if host.hostname else ''
++            hostname_str = f" <span class='hostname'>({html_escape(host.hostname)})</span>" if host.hostname else ''
+             ports_rows = ''
+             open_ports = [p for p in host.ports if p.status == PortStatus.OPEN]
+             if not open_ports:
+                 ports_rows = '\n                <tr>\n                    <td colspan="7" class="empty-state">No open ports found on this host.</td>\n                </tr>\n                '
+             else:
+                 for p in sorted(open_ports, key=lambda x: x.port):
+-                    product = p.product or '-'
+-                    version = p.version or '-'
++                    product = html_escape(p.product) or '-'
++                    version = html_escape(p.version) or '-'
+                     conf_class = ''
+                     conf_text = '-'
+                     if p.confidence > 0:
+@@ -35,8 +36,8 @@ class HTMLFormatter:
+                             conf_class = 'conf-low'
+                     tls_row = ''
+                     if p.tls_info:
+-                        tls_row = f"""\n                        <tr class="tls-row">\n                            <td></td>\n                            <td colspan="6">\n                                <div class="tls-card">\n                                    <div class="tls-title">\n                                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>\n                                        TLS Certificate Info\n                                    </div>\n                                    <div class="tls-grid">\n                                        <div><strong>Version:</strong> {p.tls_info.tls_version or 'Unknown'}</div>\n                                        <div><strong>Cipher:</strong> {p.tls_info.cipher_suite or 'Unknown'}</div>\n                                        <div class="tls-full-width"><strong>Subject:</strong> {p.tls_info.subject or 'Unknown'}</div>\n                                        <div class="tls-full-width"><strong>Issuer:</strong> {p.tls_info.issuer or 'Unknown'}</div>\n                                        {(f"<div class='tls-full-width'><strong>SANs:</strong> {', '.join(p.tls_info.sans)}</div>" if p.tls_info.sans else '')}\n                                    </div>\n                                </div>\n                            </td>\n                        </tr>\n                        """
++                        tls_row = f"""\n                        <tr class="tls-row">\n                            <td></td>\n                            <td colspan="6">\n                                <div class="tls-card">\n                                    <div class="tls-title">\n                                        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>\n                                        TLS Certificate Info\n                                    </div>\n                                    <div class="tls-grid">\n                                        <div><strong>Version:</strong> {html_escape(p.tls_info.tls_version) or 'Unknown'}</div>\n                                        <div><strong>Cipher:</strong> {html_escape(p.tls_info.cipher_suite) or 'Unknown'}</div>\n                                        <div class="tls-full-width"><strong>Subject:</strong> {html_escape(p.tls_info.subject) or 'Unknown'}</div>\n                                        <div class="tls-full-width"><strong>Issuer:</strong> {html_escape(p.tls_info.issuer) or 'Unknown'}</div>\n                                        {(f"<div class='tls-full-width'><strong>SANs:</strong> {', '.join(html_escape(san, 120) for san in p.tls_info.sans)}</div>" if p.tls_info.sans else '')}\n                                    </div>\n                                </div>\n                            </td>\n                        </tr>\n                        """
+                     rtt_text = f'{p.rtt * 1000:.1f} ms' if p.rtt is not None else '-'
+-                    ports_rows += f'\n                    <tr class="port-row">\n                        <td class="port-number">{p.port}</td>\n                        <td class="protocol-cell"><span class="proto-badge {p.protocol.value.lower()}">{p.protocol.value}</span></td>\n                        <td><span class="status-badge open">open</span></td>\n                        <td class="service-name">{p.service_name}</td>\n                        <td>{product}</td>\n                        <td>{version}</td>\n                        <td><span class="conf-badge {conf_class}">{conf_text}</span></td>\n                    </tr>\n                    {tls_row}\n                    '
+-            hosts_html += f"""\n            <div class="card host-card">\n                <div class="host-header">\n                    <div class="host-info">\n                        <svg class="host-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="8" rx="2" ry="2"></rect><rect x="2" y="14" width="20" height="8" rx="2" ry="2"></rect><line x1="6" y1="6" x2="6.01" y2="6"></line><line x1="6" y1="18" x2="6.01" y2="18"></line></svg>\n                        <h3>{ip}{hostname_str}</h3>\n                    </div>\n                    {(f"<span class='os-badge'>OS: {host.os_guess}</span>" if host.os_guess else '')}\n                </div>\n                <div class="table-container">\n                    <table>\n                        <thead>\n                            <tr>\n                                <th>Port</th>\n                                <th>Protocol</th>\n                                <th>Status</th>\n                                <th>Service</th>\n                                <th>Product</th>\n                                <th>Version</th>\n                                <th>Confidence</th>\n                            </tr>\n                        </thead>\n                        <tbody>\n                            {ports_rows}\n                        </tbody>\n                    </table>\n                </div>\n            </div>\n            """
+-        return f"""<!DOCTYPE html>\n<html lang="en">\n<head>\n    <meta charset="UTF-8">\n    <meta name="viewport" content="width=device-width, initial-scale=1.0">\n    <title>NetProbe Scan Report — {(report.targets[0] if report.targets else 'Recon')}</title>\n    <link rel="preconnect" href="https://fonts.googleapis.com">\n    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>\n    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">\n    <style>\n        :root {{\n            --bg-color: #0b0f19;\n            --card-bg: rgba(22, 28, 45, 0.4);\n            --card-border: rgba(255, 255, 255, 0.08);\n            --primary-gradient: linear-gradient(135deg, #6366f1 0%, #3b82f6 100%);\n            --accent-glow: 0 0 20px rgba(99, 102, 241, 0.15);\n            --text-main: #f3f4f6;\n            --text-muted: #9ca3af;\n            --text-dark: #4b5563;\n            --open-color: #10b981;\n            --open-bg: rgba(16, 185, 129, 0.12);\n            --closed-color: #ef4444;\n            --closed-bg: rgba(239, 68, 68, 0.12);\n            --filtered-color: #f59e0b;\n            --filtered-bg: rgba(245, 158, 11, 0.12);\n            --font-main: 'Inter', sans-serif;\n            --font-mono: 'JetBrains Mono', monospace;\n        }}\n\n        * {{\n            box-sizing: border-box;\n            margin: 0;\n            padding: 0;\n        }}\n\n        body {{\n            background-color: var(--bg-color);\n            color: var(--text-main);\n            font-family: var(--font-main);\n            line-height: 1.5;\n            padding: 2rem 1.5rem;\n            min-height: 100vh;\n            background-image:\n                radial-gradient(circle at 10% 20%, rgba(99, 102, 241, 0.05) 0%, transparent 40%),\n                radial-gradient(circle at 90% 80%, rgba(59, 130, 246, 0.05) 0%, transparent 40%);\n            background-attachment: fixed;\n        }}\n\n        .container {{\n            max-width: 1200px;\n            margin: 0 auto;\n        }}\n\n        /* Header styling */\n        header {{\n            margin-bottom: 2.5rem;\n            display: flex;\n            justify-content: space-between;\n            align-items: center;\n            flex-wrap: wrap;\n            gap: 1.5rem;\n        }}\n\n        .brand-section {{\n            display: flex;\n            align-items: center;\n            gap: 0.75rem;\n        }}\n\n        .logo {{\n            width: 40px;\n            height: 40px;\n            background: var(--primary-gradient);\n            border-radius: 12px;\n            display: flex;\n            align-items: center;\n            justify-content: center;\n            box-shadow: var(--accent-glow);\n        }}\n\n        .logo svg {{\n            color: #fff;\n        }}\n\n        .brand-name h1 {{\n            font-size: 1.5rem;\n            font-weight: 700;\n            letter-spacing: -0.025em;\n            background: linear-gradient(to right, #fff 40%, #a5b4fc 100%);\n            -webkit-background-clip: text;\n            -webkit-text-fill-color: transparent;\n        }}\n\n        .brand-name span {{\n            font-size: 0.75rem;\n            color: var(--text-muted);\n            font-family: var(--font-mono);\n        }}\n\n        .meta-info {{\n            text-align: right;\n        }}\n\n        .meta-info p {{\n            font-size: 0.875rem;\n            color: var(--text-muted);\n        }}\n\n        .meta-info code {{\n            background-color: rgba(255, 255, 255, 0.05);\n            padding: 0.2rem 0.5rem;\n            border-radius: 4px;\n            font-family: var(--font-mono);\n            font-size: 0.75rem;\n        }}\n\n        /* Dashboard Overview Grid */\n        .overview-grid {{\n            display: grid;\n            grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));\n            gap: 1.5rem;\n            margin-bottom: 3rem;\n        }}\n\n        .card {{\n            background: var(--card-bg);\n            border: 1px solid var(--card-border);\n            border-radius: 16px;\n            backdrop-filter: blur(10px);\n            padding: 1.5rem;\n            transition: transform 0.2s ease, border-color 0.2s ease;\n        }}\n\n        .card:hover {{\n            border-color: rgba(99, 102, 241, 0.3);\n        }}\n\n        .stat-card {{\n            display: flex;\n            flex-direction: column;\n            gap: 0.5rem;\n        }}\n\n        .stat-label {{\n            font-size: 0.875rem;\n            color: var(--text-muted);\n            text-transform: uppercase;\n            letter-spacing: 0.05em;\n        }}\n\n        .stat-value {{\n            font-size: 2.25rem;\n            font-weight: 700;\n            color: #fff;\n        }}\n\n        .stat-desc {{\n            font-size: 0.75rem;\n            color: var(--text-muted);\n        }}\n\n        /* Host section */\n        .host-card {{\n            margin-bottom: 2rem;\n            padding: 0;\n            overflow: hidden;\n        }}\n\n        .host-header {{\n            background: rgba(255, 255, 255, 0.02);\n            border-bottom: 1px solid var(--card-border);\n            padding: 1.25rem 1.5rem;\n            display: flex;\n            justify-content: space-between;\n            align-items: center;\n            flex-wrap: wrap;\n            gap: 1rem;\n        }}\n\n        .host-info {{\n            display: flex;\n            align-items: center;\n            gap: 0.75rem;\n        }}\n\n        .host-icon {{\n            color: #6366f1;\n        }}\n\n        .host-header h3 {{\n            font-size: 1.25rem;\n            font-weight: 600;\n        }}\n\n        .hostname {{\n            font-weight: 400;\n            font-size: 0.95rem;\n            color: var(--text-muted);\n        }}\n\n        .os-badge {{\n            background-color: rgba(99, 102, 241, 0.15);\n            color: #a5b4fc;\n            font-size: 0.75rem;\n            padding: 0.25rem 0.75rem;\n            border-radius: 20px;\n            font-weight: 500;\n        }}\n\n        /* Tables */\n        .table-container {{\n            width: 100%;\n            overflow-x: auto;\n        }}\n\n        table {{\n            width: 100%;\n            border-collapse: collapse;\n            text-align: left;\n            font-size: 0.925rem;\n        }}\n\n        th {{\n            background-color: rgba(0, 0, 0, 0.15);\n            color: var(--text-muted);\n            font-weight: 500;\n            padding: 1rem 1.5rem;\n            font-size: 0.8rem;\n            text-transform: uppercase;\n            letter-spacing: 0.05em;\n            border-bottom: 1px solid var(--card-border);\n        }}\n\n        td {{\n            padding: 1rem 1.5rem;\n            border-bottom: 1px solid var(--card-border);\n            color: var(--text-main);\n            vertical-align: middle;\n        }}\n\n        .port-row:hover {{\n            background-color: rgba(255, 255, 255, 0.01);\n        }}\n\n        .port-number {{\n            font-family: var(--font-mono);\n            font-weight: 600;\n            color: #fff;\n        }}\n\n        .service-name {{\n            font-family: var(--font-mono);\n            font-size: 0.875rem;\n        }}\n\n        /* Badges */\n        .proto-badge {{\n            font-family: var(--font-mono);\n            font-size: 0.75rem;\n            padding: 0.15rem 0.4rem;\n            border-radius: 4px;\n            text-transform: uppercase;\n            font-weight: 500;\n        }}\n\n        .proto-badge.tcp {{\n            background-color: rgba(59, 130, 246, 0.12);\n            color: #93c5fd;\n        }}\n\n        .proto-badge.udp {{\n            background-color: rgba(168, 85, 247, 0.12);\n            color: #d8b4fe;\n        }}\n\n        .status-badge {{\n            font-size: 0.75rem;\n            font-weight: 600;\n            text-transform: uppercase;\n            padding: 0.2rem 0.5rem;\n            border-radius: 6px;\n            letter-spacing: 0.025em;\n            display: inline-block;\n        }}\n\n        .status-badge.open {{\n            background-color: var(--open-bg);\n            color: var(--open-color);\n        }}\n\n        .conf-badge {{\n            font-size: 0.8rem;\n            font-weight: 500;\n            font-family: var(--font-mono);\n            padding: 0.15rem 0.4rem;\n            border-radius: 4px;\n        }}\n\n        .conf-high {{\n            background-color: rgba(16, 185, 129, 0.15);\n            color: #34d399;\n        }}\n\n        .conf-medium {{\n            background-color: rgba(245, 158, 11, 0.15);\n            color: #fbbf24;\n        }}\n\n        .conf-low {{\n            background-color: rgba(239, 68, 68, 0.15);\n            color: #fca5a5;\n        }}\n\n        .empty-state {{\n            text-align: center;\n            color: var(--text-muted);\n            padding: 3rem !important;\n            font-style: italic;\n        }}\n\n        /* TLS Detail Card */\n        .tls-row td {{\n            padding-top: 0;\n            padding-bottom: 1rem;\n            background-color: rgba(0, 0, 0, 0.05);\n        }}\n\n        .tls-card {{\n            background-color: rgba(255, 255, 255, 0.02);\n            border: 1px dashed var(--card-border);\n            border-radius: 8px;\n            padding: 1rem;\n            font-size: 0.85rem;\n            margin-top: 0.25rem;\n        }}\n\n        .tls-title {{\n            color: #38bdf8;\n            font-weight: 600;\n            margin-bottom: 0.5rem;\n            display: flex;\n            align-items: center;\n            gap: 0.4rem;\n        }}\n\n        .tls-grid {{\n            display: grid;\n            grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));\n            gap: 0.5rem 1.5rem;\n        }}\n\n        .tls-full-width {{\n            grid-column: 1 / -1;\n            word-break: break-all;\n        }}\n\n        /* Footer */\n        footer {{\n            margin-top: 5rem;\n            text-align: center;\n            color: var(--text-muted);\n            font-size: 0.8rem;\n            padding: 2rem 0;\n            border-top: 1px solid var(--card-border);\n        }}\n    </style>\n</head>\n<body>\n    <div class="container">\n        <header>\n            <div class="brand-section">\n                <div class="logo">\n                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path></svg>\n                </div>\n                <div class="brand-name">\n                    <h1>NetProbe</h1>\n                    <span>v{report.scanner_version} — SECURITY AUDIT</span>\n                </div>\n            </div>\n            <div class="meta-info">\n                <p>Run: <code>{report.command_line or 'cli'}</code></p>\n                <p style="margin-top: 0.25rem;">Completed: {(report.end_time.astimezone(timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC') if report.end_time else 'N/A')}</p>\n            </div>\n        </header>\n\n        <section class="overview-grid">\n            <div class="card stat-card">\n                <span class="stat-label">Total Targets</span>\n                <span class="stat-value">{total_hosts}</span>\n                <span class="stat-desc">IP addresses parsed</span>\n            </div>\n            <div class="card stat-card">\n                <span class="stat-label">Active Hosts</span>\n                <span class="stat-value">{active_hosts}</span>\n                <span class="stat-desc">Hosts with open ports</span>\n            </div>\n            <div class="card stat-card">\n                <span class="stat-label">Open Ports</span>\n                <span class="stat-value">{total_open_ports}</span>\n                <span class="stat-desc">Total open ports discovered</span>\n            </div>\n            <div class="card stat-card">\n                <span class="stat-label">Duration</span>\n                <span class="stat-value">{report.duration:.2f}s</span>\n                <span class="stat-desc">Scan execution time</span>\n            </div>\n        </section>\n\n        <section class="hosts-section">\n            {hosts_html}\n        </section>\n\n        <footer>\n            <p>NetProbe is intended solely for authorized penetration testing, security auditing, and educational environments.</p>\n            <p style="margin-top: 0.5rem;">Confidential Report. Generated on {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')}</p>\n        </footer>\n    </div>\n</body>\n</html>\n"""
++                    ports_rows += f'\n                    <tr class="port-row">\n                        <td class="port-number">{p.port}</td>\n                        <td class="protocol-cell"><span class="proto-badge {p.protocol.value.lower()}">{p.protocol.value}</span></td>\n                        <td><span class="status-badge open">open</span></td>\n                        <td class="service-name">{html_escape(p.service_name)}</td>\n                        <td>{product}</td>\n                        <td>{version}</td>\n                        <td><span class="conf-badge {conf_class}">{conf_text}</span></td>\n                    </tr>\n                    {tls_row}\n                    '
++            hosts_html += f"""\n            <div class="card host-card">\n                <div class="host-header">\n                    <div class="host-info">\n                        <svg class="host-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="8" rx="2" ry="2"></rect><rect x="2" y="14" width="20" height="8" rx="2" ry="2"></rect><line x1="6" y1="6" x2="6.01" y2="6"></line><line x1="6" y1="18" x2="6.01" y2="18"></line></svg>\n                        <h3>{html_escape(ip)}{hostname_str}</h3>\n                    </div>\n                    {(f"<span class='os-badge'>OS: {html_escape(host.os_guess)}</span>" if host.os_guess else '')}\n                </div>\n                <div class="table-container">\n                    <table>\n                        <thead>\n                            <tr>\n                                <th>Port</th>\n                                <th>Protocol</th>\n                                <th>Status</th>\n                                <th>Service</th>\n                                <th>Product</th>\n                                <th>Version</th>\n                                <th>Confidence</th>\n                            </tr>\n                        </thead>\n                        <tbody>\n                            {ports_rows}\n                        </tbody>\n                    </table>\n                </div>\n            </div>\n            """
++        return f"""<!DOCTYPE html>\n<html lang="en">\n<head>\n    <meta charset="UTF-8">\n    <meta name="viewport" content="width=device-width, initial-scale=1.0">\n    <title>NetProbe Scan Report — {html_escape(report.targets[0] if report.targets else 'Recon')}</title>\n    <style>\n        :root {{\n            --bg-color: #0b0f19;\n            --card-bg: rgba(22, 28, 45, 0.4);\n            --card-border: rgba(255, 255, 255, 0.08);\n            --primary-gradient: linear-gradient(135deg, #6366f1 0%, #3b82f6 100%);\n            --accent-glow: 0 0 20px rgba(99, 102, 241, 0.15);\n            --text-main: #f3f4f6;\n            --text-muted: #9ca3af;\n            --text-dark: #4b5563;\n            --open-color: #10b981;\n            --open-bg: rgba(16, 185, 129, 0.12);\n            --closed-color: #ef4444;\n            --closed-bg: rgba(239, 68, 68, 0.12);\n            --filtered-color: #f59e0b;\n            --filtered-bg: rgba(245, 158, 11, 0.12);\n            --font-main: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;\n            --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;\n        }}\n\n        * {{\n            box-sizing: border-box;\n            margin: 0;\n            padding: 0;\n        }}\n\n        body {{\n            background-color: var(--bg-color);\n            color: var(--text-main);\n            font-family: var(--font-main);\n            line-height: 1.5;\n            padding: 2rem 1.5rem;\n            min-height: 100vh;\n            background-image:\n                radial-gradient(circle at 10% 20%, rgba(99, 102, 241, 0.05) 0%, transparent 40%),\n                radial-gradient(circle at 90% 80%, rgba(59, 130, 246, 0.05) 0%, transparent 40%);\n            background-attachment: fixed;\n        }}\n\n        .container {{\n            max-width: 1200px;\n            margin: 0 auto;\n        }}\n\n        /* Header styling */\n        header {{\n            margin-bottom: 2.5rem;\n            display: flex;\n            justify-content: space-between;\n            align-items: center;\n            flex-wrap: wrap;\n            gap: 1.5rem;\n        }}\n\n        .brand-section {{\n            display: flex;\n            align-items: center;\n            gap: 0.75rem;\n        }}\n\n        .logo {{\n            width: 40px;\n            height: 40px;\n            background: var(--primary-gradient);\n            border-radius: 12px;\n            display: flex;\n            align-items: center;\n            justify-content: center;\n            box-shadow: var(--accent-glow);\n        }}\n\n        .logo svg {{\n            color: #fff;\n        }}\n\n        .brand-name h1 {{\n            font-size: 1.5rem;\n            font-weight: 700;\n            letter-spacing: -0.025em;\n            background: linear-gradient(to right, #fff 40%, #a5b4fc 100%);\n            -webkit-background-clip: text;\n            -webkit-text-fill-color: transparent;\n        }}\n\n        .brand-name span {{\n            font-size: 0.75rem;\n            color: var(--text-muted);\n            font-family: var(--font-mono);\n        }}\n\n        .meta-info {{\n            text-align: right;\n        }}\n\n        .meta-info p {{\n            font-size: 0.875rem;\n            color: var(--text-muted);\n        }}\n\n        .meta-info code {{\n            background-color: rgba(255, 255, 255, 0.05);\n            padding: 0.2rem 0.5rem;\n            border-radius: 4px;\n            font-family: var(--font-mono);\n            font-size: 0.75rem;\n        }}\n\n        /* Dashboard Overview Grid */\n        .overview-grid {{\n            display: grid;\n            grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));\n            gap: 1.5rem;\n            margin-bottom: 3rem;\n        }}\n\n        .card {{\n            background: var(--card-bg);\n            border: 1px solid var(--card-border);\n            border-radius: 16px;\n            backdrop-filter: blur(10px);\n            padding: 1.5rem;\n            transition: transform 0.2s ease, border-color 0.2s ease;\n        }}\n\n        .card:hover {{\n            border-color: rgba(99, 102, 241, 0.3);\n        }}\n\n        .stat-card {{\n            display: flex;\n            flex-direction: column;\n            gap: 0.5rem;\n        }}\n\n        .stat-label {{\n            font-size: 0.875rem;\n            color: var(--text-muted);\n            text-transform: uppercase;\n            letter-spacing: 0.05em;\n        }}\n\n        .stat-value {{\n            font-size: 2.25rem;\n            font-weight: 700;\n            color: #fff;\n        }}\n\n        .stat-desc {{\n            font-size: 0.75rem;\n            color: var(--text-muted);\n        }}\n\n        /* Host section */\n        .host-card {{\n            margin-bottom: 2rem;\n            padding: 0;\n            overflow: hidden;\n        }}\n\n        .host-header {{\n            background: rgba(255, 255, 255, 0.02);\n            border-bottom: 1px solid var(--card-border);\n            padding: 1.25rem 1.5rem;\n            display: flex;\n            justify-content: space-between;\n            align-items: center;\n            flex-wrap: wrap;\n            gap: 1rem;\n        }}\n\n        .host-info {{\n            display: flex;\n            align-items: center;\n            gap: 0.75rem;\n        }}\n\n        .host-icon {{\n            color: #6366f1;\n        }}\n\n        .host-header h3 {{\n            font-size: 1.25rem;\n            font-weight: 600;\n        }}\n\n        .hostname {{\n            font-weight: 400;\n            font-size: 0.95rem;\n            color: var(--text-muted);\n        }}\n\n        .os-badge {{\n            background-color: rgba(99, 102, 241, 0.15);\n            color: #a5b4fc;\n            font-size: 0.75rem;\n            padding: 0.25rem 0.75rem;\n            border-radius: 20px;\n            font-weight: 500;\n        }}\n\n        /* Tables */\n        .table-container {{\n            width: 100%;\n            overflow-x: auto;\n        }}\n\n        table {{\n            width: 100%;\n            border-collapse: collapse;\n            text-align: left;\n            font-size: 0.925rem;\n        }}\n\n        th {{\n            background-color: rgba(0, 0, 0, 0.15);\n            color: var(--text-muted);\n            font-weight: 500;\n            padding: 1rem 1.5rem;\n            font-size: 0.8rem;\n            text-transform: uppercase;\n            letter-spacing: 0.05em;\n            border-bottom: 1px solid var(--card-border);\n        }}\n\n        td {{\n            padding: 1rem 1.5rem;\n            border-bottom: 1px solid var(--card-border);\n            color: var(--text-main);\n            vertical-align: middle;\n        }}\n\n        .port-row:hover {{\n            background-color: rgba(255, 255, 255, 0.01);\n        }}\n\n        .port-number {{\n            font-family: var(--font-mono);\n            font-weight: 600;\n            color: #fff;\n        }}\n\n        .service-name {{\n            font-family: var(--font-mono);\n            font-size: 0.875rem;\n        }}\n\n        /* Badges */\n        .proto-badge {{\n            font-family: var(--font-mono);\n            font-size: 0.75rem;\n            padding: 0.15rem 0.4rem;\n            border-radius: 4px;\n            text-transform: uppercase;\n            font-weight: 500;\n        }}\n\n        .proto-badge.tcp {{\n            background-color: rgba(59, 130, 246, 0.12);\n            color: #93c5fd;\n        }}\n\n        .proto-badge.udp {{\n            background-color: rgba(168, 85, 247, 0.12);\n            color: #d8b4fe;\n        }}\n\n        .status-badge {{\n            font-size: 0.75rem;\n            font-weight: 600;\n            text-transform: uppercase;\n            padding: 0.2rem 0.5rem;\n            border-radius: 6px;\n            letter-spacing: 0.025em;\n            display: inline-block;\n        }}\n\n        .status-badge.open {{\n            background-color: var(--open-bg);\n            color: var(--open-color);\n        }}\n\n        .conf-badge {{\n            font-size: 0.8rem;\n            font-weight: 500;\n            font-family: var(--font-mono);\n            padding: 0.15rem 0.4rem;\n            border-radius: 4px;\n        }}\n\n        .conf-high {{\n            background-color: rgba(16, 185, 129, 0.15);\n            color: #34d399;\n        }}\n\n        .conf-medium {{\n            background-color: rgba(245, 158, 11, 0.15);\n            color: #fbbf24;\n        }}\n\n        .conf-low {{\n            background-color: rgba(239, 68, 68, 0.15);\n            color: #fca5a5;\n        }}\n\n        .empty-state {{\n            text-align: center;\n            color: var(--text-muted);\n            padding: 3rem !important;\n            font-style: italic;\n        }}\n\n        /* TLS Detail Card */\n        .tls-row td {{\n            padding-top: 0;\n            padding-bottom: 1rem;\n            background-color: rgba(0, 0, 0, 0.05);\n        }}\n\n        .tls-card {{\n            background-color: rgba(255, 255, 255, 0.02);\n            border: 1px dashed var(--card-border);\n            border-radius: 8px;\n            padding: 1rem;\n            font-size: 0.85rem;\n            margin-top: 0.25rem;\n        }}\n\n        .tls-title {{\n            color: #38bdf8;\n            font-weight: 600;\n            margin-bottom: 0.5rem;\n            display: flex;\n            align-items: center;\n            gap: 0.4rem;\n        }}\n\n        .tls-grid {{\n            display: grid;\n            grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));\n            gap: 0.5rem 1.5rem;\n        }}\n\n        .tls-full-width {{\n            grid-column: 1 / -1;\n            word-break: break-all;\n        }}\n\n        /* Footer */\n        footer {{\n            margin-top: 5rem;\n            text-align: center;\n            color: var(--text-muted);\n            font-size: 0.8rem;\n            padding: 2rem 0;\n            border-top: 1px solid var(--card-border);\n        }}\n    </style>\n</head>\n<body>\n    <div class="container">\n        <header>\n            <div class="brand-section">\n                <div class="logo">\n                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path></svg>\n                </div>\n                <div class="brand-name">\n                    <h1>NetProbe</h1>\n                    <span>v{html_escape(report.scanner_version)} — SECURITY AUDIT</span>\n                </div>\n            </div>\n            <div class="meta-info">\n                <p>Run: <code>{html_escape(report.command_line or 'cli', 300)}</code></p>\n                <p style="margin-top: 0.25rem;">Completed: {(report.end_time.astimezone(timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC') if report.end_time else 'N/A')}</p>\n            </div>\n        </header>\n\n        <section class="overview-grid">\n            <div class="card stat-card">\n                <span class="stat-label">Total Targets</span>\n                <span class="stat-value">{total_hosts}</span>\n                <span class="stat-desc">IP addresses parsed</span>\n            </div>\n            <div class="card stat-card">\n                <span class="stat-label">Active Hosts</span>\n                <span class="stat-value">{active_hosts}</span>\n                <span class="stat-desc">Hosts with open ports</span>\n            </div>\n            <div class="card stat-card">\n                <span class="stat-label">Open Ports</span>\n                <span class="stat-value">{total_open_ports}</span>\n                <span class="stat-desc">Total open ports discovered</span>\n            </div>\n            <div class="card stat-card">\n                <span class="stat-label">Duration</span>\n                <span class="stat-value">{report.duration:.2f}s</span>\n                <span class="stat-desc">Scan execution time</span>\n            </div>\n        </section>\n\n        <section class="hosts-section">\n            {hosts_html}\n        </section>\n\n        <footer>\n            <p>NetProbe is intended solely for authorized penetration testing, security auditing, and educational environments.</p>\n            <p style="margin-top: 0.5rem;">Confidential Report. Generated on {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')}</p>\n        </footer>\n    </div>\n</body>\n</html>\n"""
+diff --git a/scanner/output/json_output.py b/scanner/output/json_output.py
+index 5cae27f..2f9b80f 100644
+--- a/scanner/output/json_output.py
++++ b/scanner/output/json_output.py
+@@ -3,6 +3,7 @@ from datetime import datetime
+ from typing import Any, IO
+ from ..models import ScanReport
+ 
++
+ class DateTimeEncoder(json.JSONEncoder):
+ 
+     def default(self, obj: Any) -> Any:
+@@ -10,6 +11,7 @@ class DateTimeEncoder(json.JSONEncoder):
+             return obj.isoformat()
+         return super().default(obj)
+ 
++
+ class JSONFormatter:
+ 
+     def format(self, report: ScanReport, file: IO) -> None:
+@@ -20,7 +22,9 @@ class JSONFormatter:
+         hosts_dict = {}
+         for ip, host in report.hosts.items():
+             ports_list = []
+-            for p in host.ports:
++            # Sorted by port so two runs of the same scan produce comparable
++            # files; results arrive in completion order.
++            for p in sorted(host.ports, key=lambda x: x.port):
+                 port_dict = {'port': p.port, 'protocol': p.protocol.value, 'status': p.status.value, 'service_name': p.service_name, 'product': p.product, 'version': p.version, 'confidence': p.confidence, 'banner': p.banner, 'rtt': p.rtt, 'reason': p.reason, 'tls_info': None}
+                 if p.tls_info:
+                     port_dict['tls_info'] = {'subject': p.tls_info.subject, 'issuer': p.tls_info.issuer, 'sans': p.tls_info.sans, 'tls_version': p.tls_info.tls_version, 'cipher_suite': p.tls_info.cipher_suite}
+diff --git a/scanner/output/table.py b/scanner/output/table.py
+index f3256c6..a9a1314 100644
+--- a/scanner/output/table.py
++++ b/scanner/output/table.py
+@@ -1,6 +1,7 @@
+ import sys
+ from typing import IO, Optional
+ from ..models import HostResult, PortStatus, ScanReport
++from ..utils.text import clean_remote_text
+ try:
+     from rich.console import Console
+     from rich.table import Table
+@@ -10,6 +11,20 @@ try:
+ except ImportError:
+     HAS_RICH = False
+ 
++
++def _cell(value, style: Optional[str]=None) -> 'Text':
++    """A table cell built from plain text.
++
++    rich treats a plain string as markup, so a banner containing ``[/bold]``
++    used to raise MarkupError and abort the report. A Text object is never
++    parsed as markup, and control characters are already gone.
++    """
++    text = Text(clean_remote_text(value) or '')
++    if style:
++        text.stylize(style)
++    return text
++
++
+ class TableFormatter:
+ 
+     def format(self, report: ScanReport, file: IO=sys.stdout) -> None:
+@@ -30,13 +45,13 @@ class TableFormatter:
+         header_text.append(f'Hosts: {len(report.hosts)}')
+         console.print(Panel(header_text, title='Scan Summary', border_style='cyan'))
+         for ip, host in report.hosts.items():
+-            hostname_str = f' ({host.hostname})' if host.hostname else ''
+-            console.print(f'\n[bold white]Host: {ip}{hostname_str}[/bold white]')
++            hostname_str = f' ({clean_remote_text(host.hostname)})' if host.hostname else ''
++            console.print(Text(f'\nHost: {clean_remote_text(ip)}{hostname_str}', style='bold white'))
+             if host.os_guess:
+-                console.print(f'  OS Guess: {host.os_guess} ({host.os_confidence:.0f}%)', style='dim')
++                console.print(Text(f'  OS Guess: {clean_remote_text(host.os_guess)} ({host.os_confidence:.0f}%)', style='dim'))
+             open_ports = [p for p in host.ports if p.status == PortStatus.OPEN]
+             if not open_ports:
+-                console.print('  No open ports found.', style='dim yellow')
++                console.print(Text('  No open ports found.', style='dim yellow'))
+                 continue
+             table = Table(show_header=True, header_style='bold magenta', box=None, pad_edge=False)
+             table.add_column('PORT', style='cyan', width=8)
+@@ -48,12 +63,12 @@ class TableFormatter:
+             table.add_column('REASON', style='dim')
+             for p in sorted(open_ports, key=lambda x: x.port):
+                 conf = f'{p.confidence:.0f}%' if p.confidence > 0 else ''
+-                table.add_row(str(p.port), p.status.value, p.service_name, p.product or '', p.version or '', conf, p.reason)
++                table.add_row(_cell(p.port), _cell(p.status.value), _cell(p.service_name), _cell(p.product), _cell(p.version), _cell(conf), _cell(p.reason))
+                 if p.tls_info:
+                     tls_detail = f'  TLS: {p.tls_info.tls_version} | {p.tls_info.cipher_suite}'
+                     if p.tls_info.subject:
+                         tls_detail += f' | {p.tls_info.subject}'
+-                    table.add_row('', '', '', tls_detail, '', '', '', style='dim cyan')
++                    table.add_row(_cell(''), _cell(''), _cell(''), _cell(tls_detail, style='dim cyan'), _cell(''), _cell(''), _cell(''))
+             console.print(table)
+ 
+     def _plain_format(self, report: ScanReport, file: IO) -> None:
+@@ -62,13 +77,16 @@ class TableFormatter:
+         print(f'Duration: {report.duration:.2f}s', file=file)
+         print(f'Hosts: {len(report.hosts)}\n', file=file)
+         for ip, host in report.hosts.items():
+-            hostname_str = f' ({host.hostname})' if host.hostname else ''
+-            print(f'Host: {ip}{hostname_str}', file=file)
++            hostname_str = f' ({clean_remote_text(host.hostname)})' if host.hostname else ''
++            print(f'Host: {clean_remote_text(ip)}{hostname_str}', file=file)
+             open_ports = [p for p in host.ports if p.status == PortStatus.OPEN]
+             if not open_ports:
+                 print('  No open ports found.\n', file=file)
+                 continue
+             print(f"  {'PORT':<8s} {'STATE':<8s} {'SERVICE':<16s} {'PRODUCT':<20s} {'VERSION':<10s}", file=file)
+             for p in sorted(open_ports, key=lambda x: x.port):
+-                print(f"  {p.port:<8d} {p.status.value:<8s} {p.service_name:<16s} {p.product or '':<20s} {p.version or '':<10s}", file=file)
++                service = clean_remote_text(p.service_name) or ''
++                product = clean_remote_text(p.product) or ''
++                version = clean_remote_text(p.version) or ''
++                print(f"  {p.port:<8d} {p.status.value:<8s} {service:<16s} {product:<20s} {version:<10s}", file=file)
+             print(file=file)
+diff --git a/scanner/scanners/tcp.py b/scanner/scanners/tcp.py
+index 22eba9d..23411d5 100644
+--- a/scanner/scanners/tcp.py
++++ b/scanner/scanners/tcp.py
+@@ -2,16 +2,22 @@ import asyncio
+ import logging
+ import socket
+ import time
+-from typing import Optional
++from typing import Optional, Tuple
+ from . import BaseScanner
+ from ..models import PortResult, PortStatus, ScanProtocol, ScanTechnique
+ logger = logging.getLogger(__name__)
+ try:
+-    from scapy.all import IP, TCP, sr1, send, RandShort
++    from scapy.all import IP, TCP, ICMP, sr1, send, RandShort
+     SCAPY_AVAILABLE = True
+ except ImportError:
+     SCAPY_AVAILABLE = False
+ 
++SYN_FLAG = 0x02
++ACK_FLAG = 0x10
++RST_FLAG = 0x04
++SYN_ACK = SYN_FLAG | ACK_FLAG
++
++
+ def check_raw_socket_privilege() -> bool:
+     try:
+         sock = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_TCP)
+@@ -23,6 +29,7 @@ def check_raw_socket_privilege() -> bool:
+         logger.debug(f'Raw socket check failed with OS error: {e}')
+         return False
+ 
++
+ def _is_self_connection(writer) -> bool:
+     """True when a loopback connect() met one of our own outbound sockets.
+ 
+@@ -40,6 +47,33 @@ def _is_self_connection(writer) -> bool:
+     return local[0] == peer[0] and local[1] == peer[1]
+ 
+ 
++def classify_syn_response(response, port: int, sport: int) -> Optional[Tuple[PortStatus, str]]:
++    """Decide what a packet received while waiting for a SYN-ACK means.
++
++    Returns None when the packet is not part of this probe. ``sr1`` hands back
++    whatever arrives first, and on a busy host that is often a packet from
++    some other conversation; treating it as an answer is how a SYN scan
++    invents open ports.
++    """
++    if response is None:
++        return None
++    if response.haslayer(TCP):
++        tcp_layer = response.getlayer(TCP)
++        if tcp_layer.sport != port or tcp_layer.dport != sport:
++            return None
++        flags = int(tcp_layer.flags)
++        if flags & SYN_ACK == SYN_ACK:
++            return (PortStatus.OPEN, 'syn-ack received')
++        if flags & RST_FLAG:
++            return (PortStatus.CLOSED, 'rst received')
++        return None
++    if response.haslayer(ICMP):
++        icmp_layer = response.getlayer(ICMP)
++        if icmp_layer.type == 3:
++            return (PortStatus.FILTERED, f'icmp destination unreachable (type {icmp_layer.type}, code {icmp_layer.code})')
++    return None
++
++
+ class TCPConnectScanner(BaseScanner):
+ 
+     effective_technique = ScanTechnique.TCP_CONNECT
+@@ -98,6 +132,7 @@ class TCPConnectScanner(BaseScanner):
+                 break
+         return PortResult(port=port, protocol=ScanProtocol.TCP, status=status, rtt=rtt, reason=reason)
+ 
++
+ class TCPSYNScanner(BaseScanner):
+ 
+     def __init__(self, retries: int=1):
+@@ -121,31 +156,20 @@ class TCPSYNScanner(BaseScanner):
+         while attempt <= self.retries:
+             attempt += 1
+             start_time = time.perf_counter()
++            sport = RandShort()
+             try:
+-                response = await asyncio.to_thread(self._scapy_syn_probe, host, port, timeout)
++                response = await asyncio.to_thread(self._scapy_syn_probe, host, port, timeout, sport)
+                 rtt = time.perf_counter() - start_time
+-                if response is None:
++                classified = classify_syn_response(response, port, sport)
++                if classified is None:
+                     status = PortStatus.FILTERED
+                     reason = f'no response (timeout after {attempt} attempts)'
+                     continue
+-                if response.haslayer(TCP):
+-                    tcp_layer = response.getlayer(TCP)
+-                    flags = tcp_layer.flags
+-                    if flags & 18 == 18:
+-                        status = PortStatus.OPEN
+-                        reason = 'syn-ack received'
+-                        await asyncio.to_thread(self._scapy_send_rst, host, port, tcp_layer.sport)
+-                        break
+-                    elif flags & 4 or flags & 20:
+-                        status = PortStatus.CLOSED
+-                        reason = 'rst received'
+-                        break
+-                elif response.haslayer('ICMP'):
+-                    icmp_layer = response.getlayer('ICMP')
+-                    if icmp_layer.type == 3:
+-                        status = PortStatus.FILTERED
+-                        reason = f'icmp destination unreachable (type {icmp_layer.type}, code {icmp_layer.code})'
+-                        break
++                status, reason = classified
++                if status == PortStatus.OPEN:
++                    ack = int(response.getlayer(TCP).ack)
++                    await asyncio.to_thread(self._scapy_send_rst, host, port, sport, ack)
++                break
+             except Exception as e:
+                 rtt = time.perf_counter() - start_time
+                 status = PortStatus.FILTERED
+@@ -153,11 +177,16 @@ class TCPSYNScanner(BaseScanner):
+                 break
+         return PortResult(port=port, protocol=ScanProtocol.TCP, status=status, rtt=rtt, reason=reason)
+ 
+-    def _scapy_syn_probe(self, host: str, port: int, timeout: float):
+-        sport = RandShort()
++    def _scapy_syn_probe(self, host: str, port: int, timeout: float, sport: int):
+         packet = IP(dst=host) / TCP(sport=sport, dport=port, flags='S')
+         return sr1(packet, timeout=timeout, verbose=0)
+ 
+-    def _scapy_send_rst(self, host: str, port: int, sport: int) -> None:
+-        rst_packet = IP(dst=host) / TCP(sport=sport, dport=port, flags='R')
++    def _scapy_send_rst(self, host: str, port: int, sport: int, seq: int) -> None:
++        """Tear the half-open connection down.
++
++        The RST has to carry the sequence number the server expects, which is
++        the acknowledgement it just sent; a RST with seq 0 is often ignored and
++        leaves the handshake sitting in the target's connection table.
++        """
++        rst_packet = IP(dst=host) / TCP(sport=sport, dport=port, flags='R', seq=seq)
+         send(rst_packet, verbose=0)
+diff --git a/scanner/scanners/udp.py b/scanner/scanners/udp.py
+index 0e1150b..39ad4e4 100644
+--- a/scanner/scanners/udp.py
++++ b/scanner/scanners/udp.py
+@@ -5,6 +5,7 @@ import time
+ from typing import Optional
+ from . import BaseScanner
+ from ..models import PortResult, PortStatus, ScanProtocol, ScanTechnique
++from ..utils.text import clean_remote_text
+ logger = logging.getLogger(__name__)
+ DNS_PROBE = b'\x124\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x03www\x06google\x03com\x00\x00\x01\x00\x01'
+ NTP_PROBE = b'\xe3' + b'\x00' * 47
+@@ -53,8 +54,8 @@ class UDPScanner(BaseScanner):
+                 reason = 'received response'
+                 banner = response.hex()
+                 try:
+-                    decoded = response.decode('utf-8', errors='ignore').strip()
+-                    if any((c.isprintable() for c in decoded)):
++                    decoded = clean_remote_text(response.decode('utf-8', errors='ignore'))
++                    if decoded:
+                         banner = decoded
+                 except Exception:
+                     pass
+diff --git a/scanner/services/detector.py b/scanner/services/detector.py
+index 6d40629..8a4fa01 100644
+--- a/scanner/services/detector.py
++++ b/scanner/services/detector.py
+@@ -4,6 +4,7 @@ from typing import Optional
+ from ..models import PortResult, PortStatus
+ from .fingerprints import FingerprintDB, MatchResult, Probe
+ from .tls_inspector import inspect_tls
++from ..utils.text import clean_remote_text
+ logger = logging.getLogger(__name__)
+ TLS_PORTS = {443, 465, 636, 853, 993, 995, 3389, 5061, 8443}
+ 
+@@ -100,9 +101,11 @@ class ServiceDetector:
+ 
+     @staticmethod
+     def _apply_match(port_result: PortResult, match: MatchResult) -> None:
+-        port_result.service_name = match.service
++        # Every value here came out of a regex over a remote banner. Flatten it
++        # to one printable line before it can reach a terminal or a report.
++        port_result.service_name = clean_remote_text(match.service) or 'unknown'
+         if match.product:
+-            port_result.product = match.product
++            port_result.product = clean_remote_text(match.product)
+         if match.version:
+-            port_result.version = match.version
++            port_result.version = clean_remote_text(match.version)
+         port_result.confidence = match.confidence
+diff --git a/scanner/services/tls_inspector.py b/scanner/services/tls_inspector.py
+index 1ed1e13..7106cd1 100644
+--- a/scanner/services/tls_inspector.py
++++ b/scanner/services/tls_inspector.py
+@@ -1,10 +1,42 @@
+ import asyncio
+ import logging
++import os
+ import ssl
++import tempfile
+ from typing import Optional
+ from ..models import TLSInfo
++from ..utils.text import clean_remote_text
+ logger = logging.getLogger(__name__)
+ 
++def _decode_peer_certificate(ssl_object) -> dict:
++    """Return the peer certificate as a dict.
++
++    With verification disabled, getpeercert() returns an empty dict, so the
++    DER form has to be decoded separately. _test_decode_cert is CPython's own
++    decoder and the only way to read a certificate without adding a
++    dependency; when it is unavailable the caller falls back to a placeholder.
++    """
++    der = ssl_object.getpeercert(binary_form=True)
++    if not der:
++        return {}
++    decoder = getattr(ssl._ssl, '_test_decode_cert', None)
++    if decoder is None:
++        return {}
++    fd, path = tempfile.mkstemp(suffix='.pem')
++    try:
++        with os.fdopen(fd, 'w') as handle:
++            handle.write(ssl.DER_cert_to_PEM_cert(der))
++        return decoder(path)
++    except Exception as e:
++        logger.debug(f'Could not decode peer certificate: {e}')
++        return {}
++    finally:
++        try:
++            os.unlink(path)
++        except OSError:
++            pass
++
++
+ async def inspect_tls(host: str, port: int, timeout: float=5.0) -> Optional[TLSInfo]:
+     ctx = ssl.create_default_context()
+     ctx.check_hostname = False
+@@ -16,19 +48,19 @@ async def inspect_tls(host: str, port: int, timeout: float=5.0) -> Optional[TLSI
+         ssl_object = transport.get_extra_info('ssl_object')
+         tls_info = TLSInfo(subject='', issuer='')
+         if ssl_object:
+-            cert = ssl_object.getpeercert(binary_form=False)
++            cert = ssl_object.getpeercert(binary_form=False) or _decode_peer_certificate(ssl_object)
+             if cert:
+-                tls_info.subject = _format_dn(cert.get('subject', ()))
+-                tls_info.issuer = _format_dn(cert.get('issuer', ()))
++                tls_info.subject = clean_remote_text(_format_dn(cert.get('subject', ())), 300)
++                tls_info.issuer = clean_remote_text(_format_dn(cert.get('issuer', ())), 300)
+                 tls_info.sans = _extract_sans(cert)
+             else:
+                 der_cert = ssl_object.getpeercert(binary_form=True)
+                 if der_cert:
+                     tls_info.subject = '(certificate present, details unavailable without verification)'
+-            tls_info.tls_version = ssl_object.version() or ''
++            tls_info.tls_version = clean_remote_text(ssl_object.version()) or ''
+             cipher_info = ssl_object.cipher()
+             if cipher_info:
+-                tls_info.cipher_suite = cipher_info[0]
++                tls_info.cipher_suite = clean_remote_text(cipher_info[0]) or ''
+         writer.close()
+         try:
+             await writer.wait_closed()
+@@ -62,6 +94,6 @@ def _format_dn(dn_tuple: tuple) -> str:
+ 
+ def _extract_sans(cert: dict) -> list:
+     sans = []
+-    for san_type, san_value in cert.get('subjectAltName', ()):
+-        sans.append(f'{san_type}:{san_value}')
++    for san_type, san_value in list(cert.get('subjectAltName', ()))[:20]:
++        sans.append(clean_remote_text(f'{san_type}:{san_value}', 120) or '')
+     return sans
+diff --git a/scanner/utils/ports.py b/scanner/utils/ports.py
+index d4401d9..ee394ea 100644
+--- a/scanner/utils/ports.py
++++ b/scanner/utils/ports.py
+@@ -1,8 +1,18 @@
+ import re
+ from typing import List, Set
+-# The 100 most frequently open TCP ports, ranked from nmap-services (nmap 7.95).
+-TOP_100_PORTS = [7, 9, 13, 21, 22, 23, 25, 26, 37, 53, 79, 80, 81, 88, 106, 110, 111, 113, 119, 135, 139, 143, 144, 179, 199, 389, 427, 443, 444, 445, 465, 513, 514, 515, 543, 544, 548, 554, 587, 631, 646, 873, 990, 993, 995, 1025, 1026, 1027, 1028, 1029, 1110, 1433, 1720, 1723, 1755, 1900, 2000, 2001, 2049, 2121, 2717, 3000, 3128, 3306, 3389, 3986, 4899, 5000, 5009, 5051, 5060, 5101, 5190, 5357, 5432, 5631, 5666, 5800, 5900, 6000, 6001, 6646, 7070, 8000, 8008, 8009, 8080, 8081, 8443, 8888, 9100, 9999, 10000, 32768, 49152, 49153, 49154, 49155, 49156, 49157]
+-TOP_20_PORTS = [21, 22, 23, 25, 53, 80, 110, 111, 135, 139, 143, 443, 445, 993, 995, 1723, 3306, 3389, 5900, 8080]
++
++# The 100 most frequently open TCP ports, in frequency order, taken from
++# nmap-services 7.95. There is one list and --top-ports slices it, so asking
++# for 21 ports always returns the first 21 of the same ranking and a larger N
++# never drops a port the smaller N scanned.
++TOP_PORTS: List[int] = [7, 9, 13, 21, 22, 23, 25, 26, 37, 53, 79, 80, 81, 88, 106, 110, 111, 113, 119, 135, 139, 143, 144, 179, 199, 389, 427, 443, 444, 445, 465, 513, 514, 515, 543, 544, 548, 554, 587, 631, 646, 873, 990, 993, 995, 1025, 1026, 1027, 1028, 1029, 1110, 1433, 1720, 1723, 1755, 1900, 2000, 2001, 2049, 2121, 2717, 3000, 3128, 3306, 3389, 3986, 4899, 5000, 5009, 5051, 5060, 5101, 5190, 5357, 5432, 5631, 5666, 5800, 5900, 6000, 6001, 6646, 7070, 8000, 8008, 8009, 8080, 8081, 8443, 8888, 9100, 9999, 10000, 32768, 49152, 49153, 49154, 49155, 49156, 49157]
++
++MAX_TOP_PORTS = len(TOP_PORTS)
++
++# Kept for callers that imported the old name; it is the first 20 of the same
++# ranking, not a separate hand-picked list.
++TOP_20_PORTS = TOP_PORTS[:20]
++
+ 
+ def parse_ports(port_spec: str) -> List[int]:
+     ports: Set[int] = set()
+@@ -26,9 +36,20 @@ def parse_ports(port_spec: str) -> List[int]:
+             if not 1 <= p <= 65535:
+                 raise ValueError(f'Port {p} out of range (1-65535)')
+             ports.add(p)
++    if not ports:
++        raise ValueError('No ports in the port specification')
+     return sorted(list(ports))
+ 
++
+ def get_top_ports(count: int) -> List[int]:
+-    if count <= 20:
+-        return TOP_20_PORTS[:count]
+-    return TOP_100_PORTS[:count]
++    """Return the ``count`` most frequent ports.
++
++    Refuses a count outside 1..100 instead of silently returning something
++    else: asking for 200 used to return 99 ports, and asking for 0 returned
++    an empty scan.
++    """
++    if isinstance(count, bool) or not isinstance(count, int):
++        raise ValueError(f'--top-ports needs a whole number, got {count!r}')
++    if count < 1 or count > MAX_TOP_PORTS:
++        raise ValueError(f'--top-ports must be between 1 and {MAX_TOP_PORTS}, got {count}; use -p for a custom port list')
++    return TOP_PORTS[:count]
+diff --git a/scanner/utils/targets.py b/scanner/utils/targets.py
+index 0d918ba..cb84c0d 100644
+--- a/scanner/utils/targets.py
++++ b/scanner/utils/targets.py
+@@ -3,6 +3,12 @@ import os
+ import re
+ from typing import List, Set
+ 
++# One /16. Above this the expansion is a typo or a job for a scanner that
++# streams targets instead of materialising them.
++MAX_CIDR_HOSTS = 65536
++MAX_REPORTED_PROBLEMS = 5
++
++
+ def parse_targets(target_specs: List[str]) -> List[str]:
+     targets: Set[str] = set()
+     for spec in target_specs:
+@@ -15,33 +21,51 @@ def parse_targets(target_specs: List[str]) -> List[str]:
+         if '/' in spec:
+             try:
+                 network = ipaddress.ip_network(spec, strict=False)
+-                for ip in network:
+-                    targets.add(str(ip))
+             except ValueError as e:
+                 raise ValueError(f'Invalid CIDR specification: {spec}. Details: {e}')
++            if network.version != 4:
++                raise ValueError(f'IPv6 is not supported: {spec}')
++            if network.num_addresses > MAX_CIDR_HOSTS:
++                raise ValueError(f'{spec} expands to {network.num_addresses} addresses, above the {MAX_CIDR_HOSTS} limit; split it into smaller ranges')
++            for ip in network:
++                targets.add(str(ip))
+         else:
+             if not is_valid_target_spec(spec):
+                 raise ValueError(f'Invalid target format: {spec}')
+             targets.add(spec)
+     return sorted(list(targets))
+ 
++
+ def parse_target_file(filepath: str) -> List[str]:
++    """Read one target per line. A bad line is an error, never a silent skip.
++
++    Silently dropping a line means the report shows nothing for a host the
++    user believes was scanned, which is the one failure a security tool must
++    not have.
++    """
+     targets: Set[str] = set()
++    problems: List[str] = []
+     try:
+         with open(filepath, 'r', encoding='utf-8') as f:
+-            for line in f:
++            for lineno, line in enumerate(f, 1):
+                 line = line.strip()
+                 if not line or line.startswith('#'):
+                     continue
+                 try:
+-                    parsed = parse_targets([line])
+-                    targets.update(parsed)
+-                except ValueError:
+-                    continue
+-    except Exception as e:
++                    targets.update(parse_targets([line]))
++                except ValueError as e:
++                    problems.append(f'line {lineno}: {line!r} ({e})')
++    except OSError as e:
+         raise OSError(f'Failed to read target file {filepath}: {e}')
++    if problems:
++        shown = problems[:MAX_REPORTED_PROBLEMS]
++        extra = len(problems) - len(shown)
++        if extra > 0:
++            shown.append(f'and {extra} more')
++        raise ValueError(f'{filepath} has {len(problems)} unusable line(s): ' + '; '.join(shown))
+     return list(targets)
+ 
++
+ def is_valid_target_spec(spec: str) -> bool:
+     try:
+         ipaddress.ip_address(spec)
+diff --git a/scanner/utils/text.py b/scanner/utils/text.py
+new file mode 100644
+index 0000000..1f6bb3f
+--- /dev/null
++++ b/scanner/utils/text.py
+@@ -0,0 +1,61 @@
++"""Text that came from the network is data, never markup.
++
++A banner, a TLS subject or an HTTP ``Server:`` header is whatever the scanned
++host decided to send. Everything that reaches a terminal, an HTML report or a
++spreadsheet goes through these helpers first, so a hostile service cannot
++inject markup, terminal escapes or spreadsheet formulas into a report.
++"""
++import html
++import re
++
++MAX_REMOTE_CHARS = 200
++
++# C0 and C1 control characters, except the whitespace we normalise below.
++_CONTROL_CHARS = re.compile('[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]')
++_WHITESPACE = re.compile(r'\s+')
++
++# Excel, LibreOffice and Sheets treat a leading =, +, - or @ as a formula.
++_FORMULA_PREFIXES = ('=', '+', '-', '@', '\t', '\r')
++
++
++def strip_control_chars(value: str) -> str:
++    """Remove escape sequences and other control characters from a string."""
++    return _CONTROL_CHARS.sub('', value)
++
++
++def clean_remote_text(value, limit: int = MAX_REMOTE_CHARS):
++    """Flatten remote text to one printable line, or None.
++
++    Control characters are removed, whitespace is collapsed, and the result is
++    truncated, so a banner cannot move the cursor, retitle the terminal, or
++    grow a report without bound.
++    """
++    if value is None:
++        return None
++    if not isinstance(value, str):
++        value = str(value)
++    cleaned = strip_control_chars(value)
++    cleaned = _WHITESPACE.sub(' ', cleaned).strip()
++    if limit and len(cleaned) > limit:
++        cleaned = cleaned[:max(limit - 3, 0)] + '...'
++    return cleaned
++
++
++def html_escape(value, limit: int = MAX_REMOTE_CHARS) -> str:
++    """Escape a value for HTML text or an attribute value."""
++    return html.escape(clean_remote_text(value, limit) or '', quote=True)
++
++
++def csv_cell(value) -> str:
++    """Return a spreadsheet-safe cell.
++
++    The csv module handles quoting; what it cannot do is stop a spreadsheet
++    from evaluating a cell that starts with =, +, - or @. Prefixing an
++    apostrophe makes the cell text without changing what a reader sees.
++    """
++    cleaned = clean_remote_text(value)
++    if not cleaned:
++        return ''
++    if cleaned.startswith(_FORMULA_PREFIXES):
++        return "'" + cleaned
++    return cleaned
+diff --git a/tests/test_cli.py b/tests/test_cli.py
+new file mode 100644
+index 0000000..352749a
+--- /dev/null
++++ b/tests/test_cli.py
+@@ -0,0 +1,75 @@
++from datetime import datetime, timezone
++
++import pytest
++
++import scanner.cli as cli
++from scanner.models import ScanReport, ScanTechnique
++
++
++class StubOrchestrator:
++    """Records the keyword arguments the CLI builds."""
++
++    captured = {}
++
++    def __init__(self, **kwargs):
++        StubOrchestrator.captured = kwargs
++
++    async def scan(self, command_line=''):
++        return ScanReport(targets=[], ports=[], technique=ScanTechnique.TCP_CONNECT, end_time=datetime.now(timezone.utc))
++
++
++def test_version_flag(capsys):
++    with pytest.raises(SystemExit) as excinfo:
++        cli.main(['--version'])
++    assert excinfo.value.code == 0
++    assert 'NetProbe' in capsys.readouterr().out
++
++
++def test_the_disclaimer_flag_is_gone():
++    """Regression: --acknowledge-disclaimer was parsed and never read, so it
++    looked like a consent gate that did not exist."""
++    with pytest.raises(SystemExit):
++        cli.parse_args(['--acknowledge-disclaimer', '127.0.0.1'])
++
++
++def test_scan_techniques_are_mutually_exclusive():
++    with pytest.raises(SystemExit):
++        cli.parse_args(['127.0.0.1', '-sT', '-sU'])
++
++
++def test_tls_info_implies_service_detection(monkeypatch):
++    """Regression: --tls-info on its own did nothing at all."""
++    monkeypatch.setattr(cli, 'ScanOrchestrator', StubOrchestrator)
++    cli.main(['127.0.0.1', '-p', '1', '--tls-info'])
++    assert StubOrchestrator.captured['service_detection'] is True
++    assert StubOrchestrator.captured['tls_inspection'] is True
++
++
++def test_plain_scan_does_not_enable_detection(monkeypatch):
++    monkeypatch.setattr(cli, 'ScanOrchestrator', StubOrchestrator)
++    cli.main(['127.0.0.1', '-p', '1'])
++    assert StubOrchestrator.captured['service_detection'] is False
++    assert StubOrchestrator.captured['tls_inspection'] is False
++
++
++def test_top_ports_out_of_range_is_a_clean_error(capsys):
++    with pytest.raises(SystemExit) as excinfo:
++        cli.main(['127.0.0.1', '--top-ports', '500'])
++    assert excinfo.value.code == 1
++    assert 'between 1 and 100' in capsys.readouterr().err
++
++
++def test_a_scan_above_the_probe_limit_is_refused_cleanly(capsys):
++    with pytest.raises(SystemExit) as excinfo:
++        cli.main(['10.0.0.0/16', '-p', '1-65535'])
++    assert excinfo.value.code == 1
++    assert 'above the' in capsys.readouterr().err
++
++
++def test_a_bad_target_file_line_is_reported_not_skipped(tmp_path, capsys):
++    targets = tmp_path / 'targets.txt'
++    targets.write_text('127.0.0.1\n10.0.0.256\n')
++    with pytest.raises(SystemExit) as excinfo:
++        cli.main(['-iL', str(targets), '-p', '1'])
++    assert excinfo.value.code == 1
++    assert '10.0.0.256' in capsys.readouterr().err
+diff --git a/tests/test_fingerprints.py b/tests/test_fingerprints.py
+index 67a9af6..d920c0f 100644
+--- a/tests/test_fingerprints.py
++++ b/tests/test_fingerprints.py
+@@ -81,3 +81,15 @@ def test_probe_payload_substitutes_host():
+ def test_connect_scanner_reports_its_effective_technique():
+     assert TCPConnectScanner().effective_technique == ScanTechnique.TCP_CONNECT
+     assert UDPScanner().effective_technique == ScanTechnique.UDP
++
++
++def test_applying_a_match_flattens_hostile_text():
++    """A banner reaches product/version through a regex capture group, so the
++    values must be made safe where they enter the model."""
++    from scanner.services.detector import ServiceDetector
++    from scanner.services.fingerprints import MatchResult
++    port_result = PortResult(port=22, protocol=ScanProtocol.TCP, status=PortStatus.OPEN)
++    ServiceDetector._apply_match(port_result, MatchResult(service='ssh', product='a\x1b]0;x\x07b', version='v' * 500))
++    assert '\x1b' not in port_result.product
++    assert '\x07' not in port_result.product
++    assert len(port_result.version) <= 200
+diff --git a/tests/test_orchestrator.py b/tests/test_orchestrator.py
+index 856c43a..435f186 100644
+--- a/tests/test_orchestrator.py
++++ b/tests/test_orchestrator.py
+@@ -74,3 +74,11 @@ def test_adaptive_timeout_clamps_to_the_profile():
+     assert tracker.get_timeout() >= profile.min_timeout
+     tracker.update_rtt(30.0)
+     assert tracker.get_timeout() <= profile.max_timeout
++
++
++def test_the_probe_limit_is_enforced():
++    """Regression: a mistyped CIDR expanded into a task list that took the
++    machine down instead of reporting an error."""
++    with pytest.raises(ValueError) as excinfo:
++        ScanOrchestrator(targets=['10.0.0.1'] * 2000, ports=list(range(1, 200)), show_progress=False)
++    assert 'above the' in str(excinfo.value)
+diff --git a/tests/test_output.py b/tests/test_output.py
+new file mode 100644
+index 0000000..9f0085d
+--- /dev/null
++++ b/tests/test_output.py
+@@ -0,0 +1,104 @@
++import io
++import json
++from datetime import datetime, timezone
++
++import pytest
++
++from scanner.models import HostResult, PortResult, PortStatus, ScanProtocol, ScanReport, ScanTechnique, TLSInfo
++from scanner.output.csv_output import CSVFormatter
++from scanner.output.html_output import HTMLFormatter
++from scanner.output.json_output import JSONFormatter
++from scanner.output.table import TableFormatter
++
++# What a scanned host can put in a banner, a Server: header or a certificate.
++HOSTILE_HTML = '<img src=x onerror=alert(1)>'
++HOSTILE_MARKUP = 'evil[/bold]banner'
++HOSTILE_ANSI = '\x1b]0;PWNED\x07banner'
++HOSTILE_FORMULA = "=cmd|' /C calc'!A0"
++
++
++def build_report(product=HOSTILE_HTML, version=HOSTILE_FORMULA, hostname='<script>alert("host")</script>', tls_subject='CN=<svg onload=alert(1)>'):
++    report = ScanReport(targets=['<b>10.0.0.5</b>'], ports=[22], technique=ScanTechnique.TCP_CONNECT, command_line='netprobe <b>cli</b>')
++    host = HostResult(ip='10.0.0.5', hostname=hostname)
++    host.ports.append(PortResult(port=22, protocol=ScanProtocol.TCP, status=PortStatus.OPEN, service_name='ssh', product=product, version=version, confidence=95.0, rtt=0.01, reason='ok', tls_info=TLSInfo(subject=tls_subject, issuer='CA', sans=['DNS:<b>x</b>'], tls_version='TLSv1.3', cipher_suite='TLS_AES_256_GCM_SHA384')))
++    report.hosts['10.0.0.5'] = host
++    report.end_time = datetime.now(timezone.utc)
++    return report
++
++
++def render(formatter, report):
++    buf = io.StringIO()
++    formatter.format(report, buf)
++    return buf.getvalue()
++
++
++def test_html_never_emits_remote_markup():
++    """Regression: a banner reached the report unescaped, so a hostile service
++    could run script in the browser of whoever opened the report."""
++    out = render(HTMLFormatter(), build_report())
++    assert HOSTILE_HTML not in out
++    assert '<img' not in out
++    assert '<script>' not in out
++    assert '<svg onload' not in out
++    assert '&lt;svg onload=alert(1)&gt;' in out
++    assert '<b>10.0.0.5' not in out
++    assert '&lt;img src=x onerror=alert(1)&gt;' in out
++
++
++def test_html_escapes_the_title_and_the_command_line():
++    out = render(HTMLFormatter(), build_report())
++    assert '<title>NetProbe Scan Report' in out
++    assert '&lt;b&gt;10.0.0.5&lt;/b&gt;' in out
++    assert 'netprobe &lt;b&gt;cli&lt;/b&gt;' in out
++
++
++def test_html_does_not_request_anything_from_the_network():
++    out = render(HTMLFormatter(), build_report())
++    assert 'googleapis' not in out
++    assert 'fonts.gstatic' not in out
++    assert '<link' not in out
++
++
++def test_csv_neutralises_spreadsheet_formulas():
++    """Regression: a Server: header of =cmd|... was written as a live formula."""
++    out = render(CSVFormatter(), build_report())
++    row = [line for line in out.splitlines() if 'cmd' in line][0]
++    assert "'=cmd" in row
++    assert ',=cmd' not in row
++
++
++def test_csv_keeps_ordinary_text_unchanged():
++    out = render(CSVFormatter(), build_report(product='OpenSSH', version='9.6', hostname='box.example'))
++    assert 'OpenSSH' in out and "'OpenSSH" not in out
++
++
++def test_table_survives_markup_in_a_banner():
++    """Regression: a banner containing [/bold] raised MarkupError, which the
++    CLI reported as a critical error and which skipped every report file."""
++    out = render(TableFormatter(), build_report(product=HOSTILE_MARKUP))
++    assert '[/bold]' in out
++
++
++def test_table_strips_terminal_escapes():
++    """Regression: OSC and CSI sequences from a banner reached the terminal."""
++    out = render(TableFormatter(), build_report(product=HOSTILE_ANSI))
++    assert '\x1b' not in out
++    assert 'PWNED' in out
++
++
++def test_all_four_formats_render_a_hostile_report():
++    report = build_report()
++    for formatter in (TableFormatter(), HTMLFormatter(), JSONFormatter(), CSVFormatter()):
++        assert render(formatter, report)
++
++
++def test_json_ports_are_sorted_by_number():
++    report = build_report()
++    host = report.hosts['10.0.0.5']
++    host.ports = [
++        PortResult(port=443, protocol=ScanProtocol.TCP, status=PortStatus.OPEN),
++        PortResult(port=22, protocol=ScanProtocol.TCP, status=PortStatus.OPEN),
++        PortResult(port=80, protocol=ScanProtocol.TCP, status=PortStatus.OPEN),
++    ]
++    data = json.loads(render(JSONFormatter(), report))
++    assert [p['port'] for p in data['hosts']['10.0.0.5']['ports']] == [22, 80, 443]
+diff --git a/tests/test_ports.py b/tests/test_ports.py
+index edf8ddc..b7a8705 100644
+--- a/tests/test_ports.py
++++ b/tests/test_ports.py
+@@ -1,6 +1,6 @@
+ import pytest
+ 
+-from scanner.utils.ports import parse_ports, get_top_ports, TOP_100_PORTS, TOP_20_PORTS
++from scanner.utils.ports import parse_ports, get_top_ports, TOP_PORTS, TOP_20_PORTS, MAX_TOP_PORTS
+ 
+ 
+ def test_single_port():
+@@ -23,17 +23,40 @@ def test_whitespace_is_tolerated():
+     assert parse_ports(" 22 , 80 ") == [22, 80]
+ 
+ 
+-@pytest.mark.parametrize("spec", ["0", "65536", "1-70000", "80-70", "abc", "1-", "-5", "22,,x"])
++@pytest.mark.parametrize("spec", ["0", "65536", "1-70000", "80-70", "abc", "1-", "-5", "22,,x", ""])
+ def test_invalid_specs_raise(spec):
+     with pytest.raises(ValueError):
+         parse_ports(spec)
+ 
+ 
+-def test_top_ports_uses_the_short_list_at_20_or_below():
+-    assert get_top_ports(10) == TOP_20_PORTS[:10]
+-    assert get_top_ports(20) == TOP_20_PORTS
++def test_there_is_one_ordered_list():
++    """The short list is the head of the long list, not a second opinion."""
++    assert TOP_20_PORTS == TOP_PORTS[:20]
++    assert len(TOP_PORTS) == MAX_TOP_PORTS == 100
+ 
+ 
+-def test_top_ports_uses_the_long_list_above_20():
+-    assert get_top_ports(50) == TOP_100_PORTS[:50]
+-    assert len(get_top_ports(100)) == 100
++def test_top_ports_returns_exactly_what_was_asked_for():
++    for count in (1, 5, 20, 21, 50, 99, 100):
++        assert get_top_ports(count) == TOP_PORTS[:count]
++        assert len(get_top_ports(count)) == count
++
++
++def test_asking_for_more_ports_never_drops_one():
++    """Regression: --top-ports 21 used to scan a different set from 20, and
++    lost 443, 445, 3306, 3389 and 8080 on the way."""
++    for count in range(1, MAX_TOP_PORTS):
++        smaller = set(get_top_ports(count))
++        larger = set(get_top_ports(count + 1))
++        assert smaller <= larger, f"top {count} is not contained in top {count + 1}: {sorted(smaller - larger)}"
++
++
++@pytest.mark.parametrize("count", [0, -5, 101, 200, 100000])
++def test_top_ports_out_of_range_raises(count):
++    with pytest.raises(ValueError):
++        get_top_ports(count)
++
++
++@pytest.mark.parametrize("count", [1.5, "50", None])
++def test_top_ports_needs_a_whole_number(count):
++    with pytest.raises(ValueError):
++        get_top_ports(count)
+diff --git a/tests/test_scanners.py b/tests/test_scanners.py
+index c7c3a62..7200683 100644
+--- a/tests/test_scanners.py
++++ b/tests/test_scanners.py
+@@ -101,3 +101,61 @@ def test_syn_scanner_reports_syn_when_privileged(monkeypatch):
+     monkeypatch.setattr(tcp_module, "SCAPY_AVAILABLE", True)
+     scanner = TCPSYNScanner()
+     assert scanner.effective_technique.value == "TCP SYN"
++
++
++# --- SYN scan response handling -------------------------------------------
++
++from scapy.all import ICMP, IP, TCP
++from scanner.scanners.tcp import classify_syn_response
++
++
++def _tcp_packet(port, sport, flags='SA', ack=12345):
++    return IP(src='10.0.0.1', dst='10.0.0.5') / TCP(sport=port, dport=sport, flags=flags, ack=ack)
++
++
++def test_syn_ack_from_the_probed_port_is_open():
++    status, reason = classify_syn_response(_tcp_packet(22, 40000), 22, 40000)
++    assert status == PortStatus.OPEN
++    assert 'syn-ack' in reason
++
++
++def test_a_reply_from_another_conversation_is_ignored():
++    """Regression: any SYN-ACK that arrived during the wait used to count as an
++    open port, including one belonging to a different conversation."""
++    assert classify_syn_response(IP(src='10.0.0.9') / TCP(sport=443, dport=40000, flags='SA'), 22, 40000) is None
++    assert classify_syn_response(IP(src='10.0.0.1') / TCP(sport=22, dport=40001, flags='SA'), 22, 40000) is None
++
++
++def test_rst_is_closed():
++    status, _ = classify_syn_response(_tcp_packet(22, 40000, flags='RA'), 22, 40000)
++    assert status == PortStatus.CLOSED
++
++
++def test_icmp_unreachable_is_filtered():
++    status, reason = classify_syn_response(IP() / ICMP(type=3, code=3), 22, 40000)
++    assert status == PortStatus.FILTERED
++    assert 'unreachable' in reason
++
++
++def test_no_response_is_not_an_answer():
++    assert classify_syn_response(None, 22, 40000) is None
++
++
++async def test_syn_scan_ignores_unrelated_traffic(monkeypatch):
++    scanner = TCPSYNScanner.__new__(TCPSYNScanner)
++    scanner.retries = 0
++    scanner.has_scapy = True
++    scanner.has_privilege = True
++    monkeypatch.setattr(scanner, '_scapy_syn_probe', lambda host, port, timeout, sport: IP() / TCP(sport=443, dport=sport, flags='SA'))
++    result = await scanner.scan_port('10.0.0.1', 22, 0.01)
++    assert result.status == PortStatus.FILTERED
++
++
++def test_rst_teardown_carries_the_acknowledgement(monkeypatch):
++    """Regression: the RST went out with seq 0, which targets often ignore."""
++    sent = {}
++    monkeypatch.setattr(tcp_module, 'send', lambda packet, **kwargs: sent.update(seq=int(packet[TCP].seq), flags=str(packet[TCP].flags)))
++    scanner = TCPSYNScanner.__new__(TCPSYNScanner)
++    scanner._scapy_send_rst('10.0.0.1', 22, 40000, 12345)
++    assert sent['seq'] == 12345
++    assert 'R' in sent['flags']
+diff --git a/tests/test_targets.py b/tests/test_targets.py
+index 55307fa..64a48e8 100644
+--- a/tests/test_targets.py
++++ b/tests/test_targets.py
+@@ -1,6 +1,6 @@
+ import pytest
+ 
+-from scanner.utils.targets import parse_targets, is_valid_target_spec
++from scanner.utils.targets import MAX_CIDR_HOSTS, parse_targets, is_valid_target_spec
+ 
+ 
+ def test_single_ip():
+@@ -21,15 +21,52 @@ def test_duplicates_collapse():
+ 
+ def test_target_file(tmp_path):
+     f = tmp_path / "targets.txt"
+-    f.write_text("# comment\n10.0.0.1\n\n10.0.0.2\nnot a target!!\n")
++    f.write_text("# comment\n10.0.0.1\n\n10.0.0.2\n")
+     assert parse_targets([str(f)]) == ["10.0.0.1", "10.0.0.2"]
+ 
+ 
++def test_target_file_reports_the_bad_line_instead_of_skipping_it(tmp_path):
++    """Regression: an unusable line used to vanish, so the report showed
++    nothing for a host the user believed was scanned."""
++    f = tmp_path / "targets.txt"
++    f.write_text("# comment\n10.0.0.1\n\n10.0.0.256\n")
++    with pytest.raises(ValueError) as excinfo:
++        parse_targets([str(f)])
++    message = str(excinfo.value)
++    assert "line 4" in message
++    assert "10.0.0.256" in message
++
++
++def test_target_file_lists_every_bad_line(tmp_path):
++    f = tmp_path / "targets.txt"
++    f.write_text("10.0.0.1\nbad one!!\n10.0.0.256\n")
++    with pytest.raises(ValueError) as excinfo:
++        parse_targets([str(f)])
++    assert "2 unusable line(s)" in str(excinfo.value)
++
++
+ def test_invalid_cidr_raises():
+     with pytest.raises(ValueError):
+         parse_targets(["10.0.0.0/99"])
+ 
+ 
++def test_oversized_cidr_is_refused_before_it_allocates():
++    """Regression: 10.0.0.0/8 used to expand to 16.7M hosts and take the
++    machine down with it."""
++    with pytest.raises(ValueError) as excinfo:
++        parse_targets(["10.0.0.0/8"])
++    assert str(MAX_CIDR_HOSTS) in str(excinfo.value)
++
++
++def test_the_largest_allowed_cidr_still_works():
++    assert len(parse_targets(["10.0.0.0/16"])) == MAX_CIDR_HOSTS
++
++
++def test_ipv6_is_refused_with_a_clear_message():
++    with pytest.raises(ValueError):
++        parse_targets(["2001:db8::/126"])
++
++
+ def test_invalid_target_raises():
+     with pytest.raises(ValueError):
+         parse_targets(["not a target!!"])
+diff --git a/tests/test_text.py b/tests/test_text.py
+new file mode 100644
+index 0000000..996a1a6
+--- /dev/null
++++ b/tests/test_text.py
+@@ -0,0 +1,40 @@
++import pytest
++
++from scanner.utils.text import clean_remote_text, csv_cell, html_escape, strip_control_chars
++
++
++def test_control_characters_are_removed():
++    assert strip_control_chars('a\x1b]0;title\x07b') == 'a]0;titleb'
++
++
++def test_newlines_and_tabs_collapse_to_spaces():
++    assert clean_remote_text('SSH-2.0-x\r\nsecond\tline') == 'SSH-2.0-x second line'
++
++
++def test_none_stays_none():
++    assert clean_remote_text(None) is None
++
++
++def test_empty_stays_empty():
++    assert clean_remote_text('   ') == ''
++
++
++def test_long_text_is_truncated():
++    cleaned = clean_remote_text('x' * 5000)
++    assert len(cleaned) <= 200
++    assert cleaned.endswith('...')
++
++
++def test_html_escape_quotes_attributes():
++    assert html_escape('<b>"x"</b>') == '&lt;b&gt;&quot;x&quot;&lt;/b&gt;'
++
++
++@pytest.mark.parametrize('value', ['=1+1', '+1', '-1', '@SUM(A1)', '=cmd|\' /C calc\'!A0'])
++def test_csv_formula_prefixes_are_neutralised(value):
++    assert csv_cell(value) == "'" + value
++
++
++def test_csv_plain_text_is_untouched():
++    assert csv_cell('OpenSSH 9.6') == 'OpenSSH 9.6'
++    assert csv_cell(None) == ''
++    assert csv_cell(22) == '22'
+diff --git a/tests/test_tls.py b/tests/test_tls.py
+new file mode 100644
+index 0000000..dab4c44
+--- /dev/null
++++ b/tests/test_tls.py
+@@ -0,0 +1,51 @@
++import base64
++
++from scanner.services.tls_inspector import _decode_peer_certificate
++
++# A throwaway self-signed certificate (CN=test.local, SAN DNS:test.local),
++# generated for this test only.
++CERT_DER_B64 = (
++    "MIIDUjCCAjqgAwIBAgIUasR4VXAmcCva3k6nyUOneux3vWEwDQYJKoZIhvcNAQELBQAwLTETMBEG"
++    "A1UEAwwKdGVzdC5sb2NhbDEWMBQGA1UECgwNTmV0UHJvYmUgVGVzdDAeFw0yNjEyMDcwOTMzMzda"
++    "Fw0yNzAxMDYwOTMzMzdaMC0xEzARBgNVBAMMCnRlc3QubG9jYWwxFjAUBgNVBAoMDU5ldFByb2Jl"
++    "IFRlc3QwggEiMA0GCSqGSIb3DQEBAQUAA4IBDwAwggEKAoIBAQDFNwemlHvZbJukk8+s26yOfb/8"
++    "eKinmbO78SOFMkkblZ5i28e1GGdpJWmzRMptDEsPHPQ1i8KKEyek1juQqvRB1cpGrOgMXDzL37TX"
++    "H/r5y5SUs7R+VKpkSDBXzmVt9oehaSQ9OgzKIgXefMx2J6R8f2PsuUDjOf54A79rkcu1i6SeIk4H"
++    "byPR7/ccqR8VJVbUm9F3hD0hIRdQ8mijDYY5W8nhlNjLNqzuIcIJhGXrCuwHxAro+S1174K4bnTo"
++    "3bnBSjnm31SHuNF+8VMx7juzkkCEjsOfnUfIIa9T//9T/cPnxrnYYyHH8cChMHai4yCOPsYMWtjX"
++    "3abRhFfD1pqBAgMBAAGjajBoMB0GA1UdDgQWBBT50VDSU+vVXryh71xk7bcjOL2FdTAfBgNVHSME"
++    "GDAWgBT50VDSU+vVXryh71xk7bcjOL2FdTAPBgNVHRMBAf8EBTADAQH/MBUGA1UdEQQOMAyCCnRl"
++    "c3QubG9jYWwwDQYJKoZIhvcNAQELBQADggEBAL5sTCWXk1krUHvb4yTGocdLMAEJK1h7qmdN1Scw"
++    "HSuqahUn21m9YBcVA5AFwNmB323Vbt5iEmzQiHmeTw1GaeLLfVkhjVAMZY/g9qK2rwgvKIit2cDi"
++    "0fciX8lu2GEffH3nY1vRA4Q2va55LlXW32nzf138m8iH87fIWYyG8Rjffp8Cnp70+P6qWkopHAPz"
++    "PXw6J3wwebP4oISWgUhR33DspjCE73kC6EfTSCHBZB5cALI1c5Y7qGAlaan3ozEglCaPbvHpjjDa"
++    "M66RFk8JZcfGSddt+u7SZay+QL8T0nu/lo/lW+Bly/44nEYHIACrqPleM06iRB4eLp4GJMChMBM="
++)
++
++
++class FakeSSLSocket:
++    """Mimics the parts of an SSLSocket the inspector touches."""
++
++    def __init__(self, der):
++        self._der = der
++
++    def getpeercert(self, binary_form=False):
++        return self._der if binary_form else {}
++
++
++def test_a_certificate_is_decoded_even_with_verification_off():
++    """Regression: with verify_mode=CERT_NONE, getpeercert() returns {}, so
++    --tls-info reported a placeholder instead of the subject, issuer and SANs
++    the README promised."""
++    decoded = _decode_peer_certificate(FakeSSLSocket(base64.b64decode(CERT_DER_B64)))
++    assert decoded, 'certificate should decode'
++    subject = dict(attribute for rdn in decoded['subject'] for attribute in rdn)
++    assert subject.get('commonName') == 'test.local'
++    assert ('DNS', 'test.local') in decoded['subjectAltName']
++
++
++def test_no_certificate_means_no_dict():
++    class Empty:
++        def getpeercert(self, binary_form=False):
++            return b'' if binary_form else {}
++    assert _decode_peer_certificate(Empty()) == {}

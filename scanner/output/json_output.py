@@ -3,12 +3,14 @@ from datetime import datetime
 from typing import Any, IO
 from ..models import ScanReport
 
+
 class DateTimeEncoder(json.JSONEncoder):
 
     def default(self, obj: Any) -> Any:
         if isinstance(obj, datetime):
             return obj.isoformat()
         return super().default(obj)
+
 
 class JSONFormatter:
 
@@ -20,7 +22,9 @@ class JSONFormatter:
         hosts_dict = {}
         for ip, host in report.hosts.items():
             ports_list = []
-            for p in host.ports:
+            # Sorted by port so two runs of the same scan produce comparable
+            # files; results arrive in completion order.
+            for p in sorted(host.ports, key=lambda x: x.port):
                 port_dict = {'port': p.port, 'protocol': p.protocol.value, 'status': p.status.value, 'service_name': p.service_name, 'product': p.product, 'version': p.version, 'confidence': p.confidence, 'banner': p.banner, 'rtt': p.rtt, 'reason': p.reason, 'tls_info': None}
                 if p.tls_info:
                     port_dict['tls_info'] = {'subject': p.tls_info.subject, 'issuer': p.tls_info.issuer, 'sans': p.tls_info.sans, 'tls_version': p.tls_info.tls_version, 'cipher_suite': p.tls_info.cipher_suite}

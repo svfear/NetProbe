@@ -1,16 +1,29 @@
 [build-system]
-requires = ["setuptools>=61.0.0", "wheel"]
+requires = ["setuptools>=77.0.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "netprobe"
-version = "1.0.0"
-description = "A production-quality authorized network reconnaissance and port scanning tool"
+dynamic = ["version"]
+description = "Async TCP/UDP port scanner and service fingerprinter for authorised testing"
 readme = "README.md"
 authors = [
-    { name = "NetProbe Contributors" }
+    { name = "Ahmed Mahmoud" }
 ]
-requires-python = ">=3.11"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+keywords = ["port-scanner", "network-security", "reconnaissance", "asyncio", "service-detection"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Information Technology",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Security",
+]
 dependencies = [
     "scapy>=2.5.0",
     "pyyaml>=6.0.1",
@@ -24,8 +37,22 @@ dev = [
     "pytest-cov>=4.1.0",
 ]
 
+[project.urls]
+Homepage = "https://github.com/svfear/NetProbe"
+Source = "https://github.com/svfear/NetProbe"
+Issues = "https://github.com/svfear/NetProbe/issues"
+
 [project.scripts]
 netprobe = "scanner.cli:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "scanner.__version__" }
+
+[tool.setuptools.packages.find]
+include = ["scanner*"]
+
+[tool.setuptools.package-data]
+scanner = ["data/*.yaml"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
