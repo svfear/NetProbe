@@ -185,3 +185,28 @@ def test_the_syn_probe_drops_the_filter_when_bpf_is_unavailable(monkeypatch):
     assert calls[0]["filter"] == "tcp port 22 or icmp"
     assert "filter" not in calls[1], "the filter was retried after failing once"
     assert scanner.use_capture_filter is False
+
+
+async def test_a_syn_scan_reports_an_open_port_from_a_real_reply(monkeypatch):
+    """Regression: the probe used a RandShort field as its source port.
+
+    A RandShort re-randomises on every read, so the reply was compared against
+    a different number than the one that went on the wire and every answer was
+    discarded. A SYN scan therefore reported every port as filtered, open ones
+    included, and the mocked tests could not see it because the fake reply
+    echoed the field object back.
+    """
+    def fake_probe(host, port, timeout, sport):
+        sent = IP(dst=host) / TCP(sport=sport, dport=port, flags='S')
+        wire_sport = int(IP(bytes(sent))[TCP].sport)
+        return IP(src=host) / TCP(sport=port, dport=wire_sport, flags='SA', ack=1)
+
+    scanner = TCPSYNScanner.__new__(TCPSYNScanner)
+    scanner.retries = 0
+    scanner.has_scapy = True
+    scanner.has_privilege = True
+    monkeypatch.setattr(scanner, '_scapy_syn_probe', fake_probe)
+    monkeypatch.setattr(tcp_module, 'send', lambda packet, **kwargs: None)
+    result = await scanner.scan_port('10.0.0.1', 22, 0.01)
+    assert result.status == PortStatus.OPEN
+    assert result.reason == 'syn-ack received'

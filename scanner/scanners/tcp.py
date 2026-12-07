@@ -168,7 +168,11 @@ class TCPSYNScanner(BaseScanner):
         while attempt <= self.retries:
             attempt += 1
             start_time = time.perf_counter()
-            sport = RandShort()
+            # A concrete port, not the RandShort field: the field re-randomises
+            # every time it is read, so the reply would be compared against a
+            # different number than the one that went on the wire, and every
+            # answer would be discarded.
+            sport = int(RandShort())
             try:
                 response = await asyncio.to_thread(self._scapy_syn_probe, host, port, timeout, sport)
                 rtt = time.perf_counter() - start_time

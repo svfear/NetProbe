@@ -278,7 +278,7 @@ A full 65,535-port connect sweep leaves tens of thousands of sockets in `TIME_WA
 - **A very large run is slow, not fast.** There is no probe ceiling any more: probes are pulled from a bounded queue by a pool the size of the timing profile, so memory stays flat however many probes you ask for. 65,536 targets x 65,535 ports will still take days, and the CLI tells you the number before it starts.
 - **The scan is not stealthy.** Ports are probed in ascending order, the HTTP probe sends `User-Agent: NetProbe/1.0`, and there is no jitter or randomisation, so an IDS will see it and a person reading the log will recognise it. `-T0` and `-T1` slow it down; they do not disguise it.
 - **The SYN scan needs libpcap for its capture filter.** It filters in the kernel (`tcp port N or icmp`), so a busy link does not flood userspace. Where the filter cannot be compiled the scanner drops it and keeps scanning unfiltered rather than failing the port.
-- **The SYN scan is slower than the connect scan.** On the same host and the same 1,024 ports, connect finished in 0.13 s and SYN in 1.48 s, about eleven times slower. It buys a half-open connection and a smaller footprint on the target, not speed.
+- **The SYN scan is slower than the connect scan.** On the same host and the same 1,024 ports, connect finished in 0.13 s and SYN in 1.48 s, about eleven times slower. It buys a half-open connection and a smaller footprint on the target, not speed. That measurement was also taken while a source-port bug made it report every port `filtered`: the bug is fixed in this commit and those numbers have not been re-measured.
 - **No IPv6, no host discovery, no OS detection, no script engine, no XML output.** See above.
 
 ---
@@ -292,6 +292,7 @@ Found while writing the benchmark, the tests and this review, then fixed:
 - **Phantom open ports on loopback.** A connect scan across the kernel's ephemeral range could meet one of its own outbound sockets in a TCP simultaneous open and report a port that nothing was listening on. Self-connections are now detected and reported as closed.
 - **`--timeout` did nothing.** It is now a fixed per-probe timeout that overrides the timing profile.
 - **`-T0`, `-T1` and `-T2` applied the host delay per port**, so `-T2` on 1,000 ports took over 400 s. The delay is now applied once per host.
+- **A SYN scan could not report an open port.** The probe chose its source port with `RandShort()`, a field that re-randomises every time it is read, so each reply was compared against a number that had never been on the wire, discarded, and the port reported `filtered`. The half-open connections were never torn down either. The probe now uses one concrete source port, and a test builds the reply to the port that actually went out.
 - **A SYN scan that fell back to connect still reported "Technique: TCP SYN".** The report now shows the technique that actually ran.
 - **The SYN scan counted any packet that arrived as an answer.** Replies are now matched to the probe by source and destination port, and the teardown RST carries the acknowledgement number instead of sequence zero.
 - **`-sT`, `-sS` and `-sU` could be combined** with the last one silently winning. They are now mutually exclusive.
