@@ -1,18 +1,12 @@
 # NetProbe
 
-![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue) ![Licence: MIT](https://img.shields.io/badge/licence-MIT-green) ![Last commit](https://img.shields.io/github/last-commit/svfear/NetProbe) ![tests](https://github.com/svfear/NetProbe/actions/workflows/ci.yml/badge.svg) ![PyPI](https://img.shields.io/badge/pypi-not%20yet%20published-lightgrey)
+![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue) ![Licence: MIT](https://img.shields.io/badge/licence-MIT-green) ![Last commit](https://img.shields.io/github/last-commit/svfear/NetProbe) ![tests](https://github.com/svfear/NetProbe/actions/workflows/ci.yml/badge.svg) ![PyPI](https://img.shields.io/pypi/v/netprobe-scanner)
 
-<!-- The PyPI badge is static until the first upload exists: the dynamic shields.io
-     pypi/v badge has nothing to look up yet and renders as "package or version not
-     found". Once the upload is live, swap this badge for
-     ![PyPI](https://img.shields.io/pypi/v/netprobe-scanner) and delete this comment.
-     See the note in Install. -->
-
-![NetProbe](https://raw.githubusercontent.com/svfear/NetProbe/v1.1.2/netprobe-banner.png)
+![NetProbe](https://raw.githubusercontent.com/svfear/NetProbe/main/netprobe-banner.png)
 
 `async` · Python 3.10+ · TCP connect, TCP SYN (root), UDP · service fingerprinting · table / JSON / CSV / HTML output
 
-![NetProbe demo](https://raw.githubusercontent.com/svfear/NetProbe/v1.1.2/netprobe-demo.gif)
+![NetProbe demo](https://raw.githubusercontent.com/svfear/NetProbe/main/netprobe-demo.gif)
 
 *A real run in a terminal: UDP without root, four reports from one scan, and a signature read straight out of the YAML file.*
 
@@ -43,7 +37,13 @@ No OS fingerprinting. No host discovery (it scans every address you give it, lik
 
 ## Install
 
-NetProbe is not on PyPI yet. The first release, `netprobe-scanner`, is being prepared; until it is up, install from source:
+```bash
+pip install netprobe-scanner
+```
+
+Three names, on purpose: the distribution is `netprobe-scanner`, the command you type is `netprobe`, and the import package is `scanner`.
+
+From source, if you would rather build it yourself:
 
 ```bash
 git clone https://github.com/svfear/NetProbe.git
@@ -51,18 +51,6 @@ cd NetProbe
 python3 -m venv .venv && . .venv/bin/activate
 pip install .
 ```
-
-When the release lands, that becomes one line:
-
-```bash
-pip install netprobe-scanner
-```
-
-Three names, on purpose: the distribution is `netprobe-scanner`, the command you type is `netprobe`, and the import package is `scanner`.
-
-<!-- PYPI-RELEASE: when the first upload is live, move the `pip install netprobe-scanner`
-     block to the top of this section, drop the "not on PyPI yet" sentence, and swap the
-     static PyPI badge at the top of this file for the dynamic one. -->
 
 Or from the checkout, editable, if you plan to change it:
 
