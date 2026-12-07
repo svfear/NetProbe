@@ -278,6 +278,7 @@ A full 65,535-port connect sweep leaves tens of thousands of sockets in `TIME_WA
 - **A very large run is slow, not fast.** There is no probe ceiling any more: probes are pulled from a bounded queue by a pool the size of the timing profile, so memory stays flat however many probes you ask for. 65,536 targets x 65,535 ports will still take days, and the CLI tells you the number before it starts.
 - **The scan is not stealthy.** Ports are probed in ascending order, the HTTP probe sends `User-Agent: NetProbe/1.0`, and there is no jitter or randomisation, so an IDS will see it and a person reading the log will recognise it. `-T0` and `-T1` slow it down; they do not disguise it.
 - **The SYN scan needs libpcap for its capture filter.** It filters in the kernel (`tcp port N or icmp`), so a busy link does not flood userspace. Where the filter cannot be compiled the scanner drops it and keeps scanning unfiltered rather than failing the port.
+- **The SYN scan is slower than the connect scan.** On the same host and the same 1,024 ports, connect finished in 0.13 s and SYN in 1.48 s, about eleven times slower. It buys a half-open connection and a smaller footprint on the target, not speed.
 - **No IPv6, no host discovery, no OS detection, no script engine, no XML output.** See above.
 
 ---
