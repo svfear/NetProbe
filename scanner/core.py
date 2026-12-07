@@ -54,11 +54,12 @@ class TokenBucketRateLimiter:
 
 class ScanOrchestrator:
 
-    def __init__(self, targets: List[str], ports: List[int], technique: ScanTechnique=ScanTechnique.TCP_CONNECT, timing_level: int=3, rate_limit: Optional[float]=None, retries: int=1, show_progress: bool=True, service_detection: bool=False, tls_inspection: bool=False, timeout: Optional[float]=None):
+    def __init__(self, targets: List[str], ports: List[int], technique: ScanTechnique=ScanTechnique.TCP_CONNECT, timing_level: int=3, rate_limit: Optional[float]=None, retries: int=1, show_progress: bool=True, service_detection: bool=False, tls_inspection: bool=False, timeout: Optional[float]=None, syn_batch: bool=True):
         self.targets = targets
         self.ports = ports
         self.technique = technique
         self.timeout_override = timeout
+        self.syn_batch = syn_batch
         self.timing_profile = TIMING_PROFILES[timing_level]
         self.rate_limit = rate_limit
         self.retries = retries
@@ -146,7 +147,15 @@ class ScanOrchestrator:
         host_gates = {ip: asyncio.Lock() for ip in resolved}
         host_started = {ip: False for ip in resolved}
         total_probes = len(resolved) * len(self.ports)
-        workers = self.worker_count(total_probes)
+        # A chunk of probes is a burst, so a profile that asked for one or five
+        # things in flight at a time keeps the one-port-at-a-time path.
+        batch_size = getattr(self.scanner, 'batch_size', 0) if (self.syn_batch and self.limiter is None and (self.timing_profile.max_parallel >= 8)) else 0
+        if batch_size > 0:
+            units: List[Tuple[str, Any]] = [(ip, self.ports[index:index + batch_size]) for ip in resolved for index in range(0, len(self.ports), batch_size)]
+            logger.debug(f'Batched scan: {len(units)} chunk(s) of up to {batch_size} port(s)')
+        else:
+            units = [(ip, port) for ip in resolved for port in self.ports]
+        workers = self.worker_count(max(len(units), 1))
         queue: asyncio.Queue = asyncio.Queue(maxsize=workers * 2)
 
         async def scan_one(ip: str, port: int) -> None:
@@ -166,23 +175,57 @@ class ScanOrchestrator:
                 logger.debug(f'RTT for {ip}:{port} was {result.rtt:.4f}s. New timeout: {new_timeout:.2f}s')
             report.hosts[ip].ports.append(result)
 
+        async def scan_chunk(ip: str, ports: List[int]) -> None:
+            """One scanner call covers a whole chunk of ports.
+
+            A SYN probe that opens its own capture socket per port pays that
+            setup a thousand times; this pays it once per chunk. Any failure
+            falls back to the one-port-at-a-time path rather than reporting the
+            chunk as filtered.
+            """
+            tracker = timing_trackers[ip]
+            if self.timing_profile.host_delay > 0 and (not host_started[ip]):
+                async with host_gates[ip]:
+                    if not host_started[ip]:
+                        host_started[ip] = True
+                        await asyncio.sleep(self.timing_profile.host_delay)
+            timeout = self.timeout_override if self.timeout_override is not None else tracker.get_timeout()
+            logger.debug(f'Scanning {ip} ports {ports[0]}-{ports[-1]} ({len(ports)}) with timeout {timeout:.2f}s')
+            try:
+                results = await self.scanner.scan_ports(ip, ports, timeout)
+            except Exception as e:
+                logger.debug(f'Batched probe of {ip} failed ({e}); falling back to one port at a time')
+                for port in ports:
+                    await scan_one(ip, port)
+                return
+            for port in sorted(ports):
+                result = results.get(port)
+                if result is None:
+                    result = PortResult(port=port, protocol=ScanProtocol.TCP, status=PortStatus.FILTERED, reason='no result from the batched probe')
+                if result.rtt is not None and result.status == PortStatus.OPEN:
+                    tracker.update_rtt(result.rtt)
+                report.hosts[ip].ports.append(result)
+
         async def worker(progress_task_id: Optional[Any]=None, progress_bar: Optional[Any]=None) -> None:
             while True:
                 item = await queue.get()
+                unit: Any = None
                 try:
                     if item is None:
                         return
-                    ip, port = item
-                    await scan_one(ip, port)
+                    ip, unit = item
+                    if batch_size > 0:
+                        await scan_chunk(ip, unit)
+                    else:
+                        await scan_one(ip, unit)
                 finally:
                     queue.task_done()
                     if item is not None and progress_bar is not None and (progress_task_id is not None):
-                        progress_bar.update(progress_task_id, advance=1)
+                        progress_bar.update(progress_task_id, advance=len(unit) if batch_size > 0 else 1)
 
         async def feed() -> None:
-            for ip in resolved:
-                for port in self.ports:
-                    await queue.put((ip, port))
+            for item in units:
+                await queue.put(item)
             for _ in range(workers):
                 await queue.put(None)
 

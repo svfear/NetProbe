@@ -26,6 +26,7 @@ def parse_args(args: List[str]) -> argparse.Namespace:
     technique_exclusive.add_argument('-sT', action='store_true', dest='scan_tcp_connect', help='Perform a TCP Connect Scan (Default, no elevated privileges needed).')
     technique_exclusive.add_argument('-sS', action='store_true', dest='scan_tcp_syn', help='Perform a TCP SYN Scan (Requires elevated privileges, uses Scapy).')
     technique_exclusive.add_argument('-sU', action='store_true', dest='scan_udp', help='Perform a UDP Scan (Uses protocol-specific probes for high accuracy).')
+    technique_group.add_argument('--no-syn-batch', action='store_true', help='Send SYN probes one port at a time instead of a chunk at a time. Slower, same results.')
     timing_group = parser.add_argument_group('Timing & Performance')
     timing_group.add_argument('-T', '--timing', type=int, choices=[0, 1, 2, 3, 4, 5], default=3, help='Timing profile: 0 (paranoid) to 5 (insane) (default: 3).')
     timing_group.add_argument('--timeout', type=float, help='Fixed timeout for every port probe in seconds (overrides the timing profile and disables the adaptive RTT estimate).')
@@ -86,7 +87,7 @@ def main(args_list: Optional[List[str]]=None) -> None:
         print('    pool of workers, so this will finish slowly rather than run out of room. Narrow the', file=sys.stderr)
         print('    port list or split the targets if you did not mean to ask for this much.', file=sys.stderr)
     try:
-        orchestrator = ScanOrchestrator(targets=resolved_targets, ports=ports, technique=technique, timing_level=args.timing, rate_limit=args.rate_limit, retries=args.retries, show_progress=True, service_detection=service_detection, tls_inspection=args.tls_info, timeout=args.timeout)
+        orchestrator = ScanOrchestrator(targets=resolved_targets, ports=ports, technique=technique, timing_level=args.timing, rate_limit=args.rate_limit, retries=args.retries, show_progress=True, service_detection=service_detection, tls_inspection=args.tls_info, timeout=args.timeout, syn_batch=not args.no_syn_batch)
     except ValueError as e:
         print(f'[-] Error: {e}', file=sys.stderr)
         sys.exit(1)

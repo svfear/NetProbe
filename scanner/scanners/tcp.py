@@ -2,12 +2,12 @@ import asyncio
 import logging
 import socket
 import time
-from typing import Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 from . import BaseScanner
 from ..models import PortResult, PortStatus, ScanProtocol, ScanTechnique
 logger = logging.getLogger(__name__)
 try:
-    from scapy.all import IP, TCP, ICMP, sr1, send, RandShort
+    from scapy.all import IP, TCP, ICMP, sr, sr1, send, RandShort
     SCAPY_AVAILABLE = True
 except ImportError:
     SCAPY_AVAILABLE = False
@@ -39,6 +39,21 @@ def syn_capture_filter(port: int) -> str:
     ICMP unreachable, and that is what tells closed apart from filtered.
     """
     return f'tcp port {port} or icmp'
+
+
+def syn_batch_capture_filter(ports: List[int]) -> str:
+    """One BPF filter covering a whole chunk of ports.
+
+    A contiguous chunk becomes a port range; anything else falls back to all
+    TCP and ICMP, which is still one filter for the whole chunk instead of one
+    per port.
+    """
+    if not ports:
+        return 'tcp or icmp'
+    ordered = sorted(ports)
+    if ordered[-1] - ordered[0] + 1 == len(ordered):
+        return f'tcp portrange {ordered[0]}-{ordered[-1]} or icmp'
+    return 'tcp or icmp'
 
 
 def _is_self_connection(writer) -> bool:
@@ -146,6 +161,11 @@ class TCPConnectScanner(BaseScanner):
 
 class TCPSYNScanner(BaseScanner):
 
+    # Ports per sr() call. Each probe that opens its own capture socket pays
+    # that setup again; a chunk amortises it. 256 keeps the burst a SYN scan
+    # sends at a time in the same order of magnitude as nmap's default group.
+    batch_size = 256
+
     def __init__(self, retries: int=1):
         self.retries = retries
         self.has_scapy = SCAPY_AVAILABLE
@@ -170,8 +190,7 @@ class TCPSYNScanner(BaseScanner):
             start_time = time.perf_counter()
             # A concrete port, not the RandShort field: the field re-randomises
             # every time it is read, so the reply would be compared against a
-            # different number than the one that went on the wire, and every
-            # answer would be discarded.
+            # different number than the one on the wire and thrown away.
             sport = int(RandShort())
             try:
                 response = await asyncio.to_thread(self._scapy_syn_probe, host, port, timeout, sport)
@@ -215,3 +234,68 @@ class TCPSYNScanner(BaseScanner):
         """
         rst_packet = IP(dst=host) / TCP(sport=sport, dport=port, flags='R', seq=seq)
         send(rst_packet, verbose=0)
+
+    async def scan_ports(self, host: str, ports: List[int], timeout: float) -> Dict[int, PortResult]:
+        """Probe a chunk of ports with one send-and-capture pass."""
+        if not self.has_scapy or not self.has_privilege:
+            results: Dict[int, PortResult] = {}
+            for port in ports:
+                results[port] = await self.fallback_scanner.scan_port(host, port, timeout)
+            return results
+        return await asyncio.to_thread(self._scapy_syn_batch, host, list(ports), timeout)
+
+    def _scapy_syn_batch(self, host: str, ports: List[int], timeout: float) -> Dict[int, PortResult]:
+        """Send the chunk's SYNs, capture the answers once, and map them back.
+
+        One socket, one capture filter and one sniffer for the whole chunk
+        instead of one of each per port. Replies are still matched to their
+        probe by source and destination port, so a stray packet cannot invent
+        an open port any more than it could in the single-probe path.
+        """
+        sport = int(RandShort())
+        results: Dict[int, PortResult] = {}
+        pending = list(ports)
+        attempts = self.retries + 1
+        for attempt in range(attempts):
+            if not pending:
+                break
+            packets = [IP(dst=host) / TCP(sport=sport, dport=port, flags='S') for port in pending]
+            answered, _unanswered = self._sr_batch(packets, timeout, pending)
+            opened: List[Tuple[int, int]] = []
+            for sent_packet, received in answered:
+                port = int(sent_packet[TCP].dport)
+                classified = classify_syn_response(received, port, sport)
+                if classified is None:
+                    continue
+                status, reason = classified
+                rtt = None
+                try:
+                    rtt = max(0.0, float(received.time) - float(sent_packet.time))
+                except Exception:
+                    rtt = None
+                results[port] = PortResult(port=port, protocol=ScanProtocol.TCP, status=status, rtt=rtt, reason=reason)
+                if status == PortStatus.OPEN:
+                    opened.append((port, int(received[TCP].ack)))
+            if opened:
+                self._send_rsts(host, opened, sport)
+            pending = [port for port in pending if port not in results]
+        for port in pending:
+            results[port] = PortResult(port=port, protocol=ScanProtocol.TCP, status=PortStatus.FILTERED, reason=f'no response (timeout after {attempts} attempts)')
+        return results
+
+    def _sr_batch(self, packets, timeout: float, ports: List[int]):
+        if self.use_capture_filter:
+            try:
+                return sr(packets, timeout=timeout, verbose=0, filter=syn_batch_capture_filter(ports))
+            except Exception as e:
+                logger.debug(f'Capture filter unavailable ({e}); continuing without one')
+                self.use_capture_filter = False
+        return sr(packets, timeout=timeout, verbose=0)
+
+    def _send_rsts(self, host: str, opened: List[Tuple[int, int]], sport: int) -> None:
+        """Tear every half-open connection down in one send."""
+        packets = [IP(dst=host) / TCP(sport=sport, dport=port, flags='R', seq=ack) for port, ack in opened]
+        try:
+            send(packets, verbose=0)
+        except Exception as e:
+            logger.debug(f'Could not send the teardown RSTs for {host}: {e}')
