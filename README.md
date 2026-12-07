@@ -82,6 +82,8 @@ netprobe 192.168.1.10
 python3 -m scanner 192.168.1.10
 ```
 
+Sample output from a local test host:
+
 ```
 ╭─────────────────────────────────────────────── Scan Summary ───────────────────────────────────────────────╮
 │ NetProbe Scan Report                                                                                       │
@@ -124,7 +126,7 @@ netprobe 10.0.0.5 -p 1-1024
 netprobe 10.0.0.5 --top-ports 50
 ```
 
-`--top-ports` takes 1 to 100 and slices one ranking (the 100 most frequently open TCP ports, from nmap-services 7.95), so asking for more ports never drops one that a smaller number scanned. The ranking is by frequency, not by usefulness: 443 is number 27, so `--top-ports 20` does not include it. For a targeted scan, write the ports out with `-p`.
+`--top-ports` takes 1 to 100 and slices one ranking (the 100 most frequently open TCP ports, from nmap-services 7.95), so asking for more ports never drops one that a smaller number scanned. The ranking is by frequency, not by usefulness: `--top-ports 20` stops at port 135, so it does not include 443. For a targeted scan, write the ports out with `-p`.
 
 **Technique**: one at a time.
 
@@ -285,7 +287,7 @@ A full 65,535-port connect sweep leaves tens of thousands of sockets in `TIME_WA
 
 ## Known limitations
 
-- **Service detection stops at 16 ports at a time.** `-sV` fingerprints open ports concurrently, but the ceiling is 16, and `-T0` and `-T1` run it one port at a time on purpose.
+- **Service detection stops at 16 ports at a time.** `-sV` fingerprints open ports concurrently, but the ceiling is 16, and `-T0` runs it one port at a time on purpose.
 - **Protocol probes are port-gated.** The HTTP probe is only sent to ports 80, 8080, 8000, 8008, 8443, 8888, 3000, 5000 and 9000. A web server on an unusual port stays `unknown` even with `-sV`.
 - **UDP has three protocol-specific payloads.** Everything else gets 4 zero bytes, which many UDP services ignore, so expect `open|filtered` on most of them.
 - **Fingerprint depth.** A single null probe plus one protocol probe per port will not identify a service that needs a multi-step handshake.
@@ -355,7 +357,7 @@ Found while writing the benchmark, the tests and this review, then fixed:
 
 ## Licence
 
-MIT. See [LICENSE](https://github.com/svfear/NetProbe/blob/v1.1.2/LICENSE).
+MIT. See [LICENSE](https://github.com/svfear/NetProbe/blob/main/LICENSE).
 
 ## Credits
 
