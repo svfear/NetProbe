@@ -24,6 +24,8 @@ The distribution is `netprobe-scanner`; the command you type is `netprobe`, and 
 
 ![NetProbe demo](https://raw.githubusercontent.com/svfear/NetProbe/main/netprobe-demo.gif)
 
+A real run on a local test host: a SYN scan reporting an open port, a UDP scan without root, nmap refusing the same UDP scan, and one -sV run writing all four report formats.
+
 An async port scanner and service fingerprinter written in Python, built as a study in scan engineering: how a scanner paces itself, how it reads a banner, how it decides a port is open, closed or filtered, and how it reports what it found.
 
 It is not a replacement for nmap, and the benchmark below says so with numbers.
