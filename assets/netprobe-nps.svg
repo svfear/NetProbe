@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="NetProbe">
+<rect width="64" height="64" rx="12" fill="#0a0a0a"/><rect x="1.5" y="1.5" width="61" height="61" rx="11.25" fill="none" stroke="#2a2a2a" stroke-width="1.5"/>
+<path d="M8.90 50.50V13.50L18.10 50.50V13.50 M27.40 50.50V13.50H36.60V32.00H27.40 M57.50 19.10L54.30 15.90H50.50L45.90 20.50V32.00H55.10V43.50L50.50 48.10H46.70L43.50 44.90" fill="none" stroke="#e74c3c" stroke-width="4.80" stroke-linejoin="miter" stroke-miterlimit="2" stroke-linecap="butt"/>
+</svg>
