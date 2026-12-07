@@ -234,6 +234,8 @@ Everything runs in CI on every push and pull request, on Python 3.10, 3.11 and 3
 
 Both tools doing the same thing: TCP connect scan, same target, same port range, same `-T4`, same machine, same network. Three runs each, median, wall clock measured around the whole process (interpreter start-up included). Every command is written out below so you can repeat it.
 
+A separate four-port discovery and service-detection comparison, with raw results and limitations, is documented in [docs/BENCHMARK.md](docs/BENCHMARK.md).
+
 | Target | Ports | NetProbe `-sT -T4` | nmap 7.95 `-sT -Pn -n -T4` | Ratio |
 |---|---|---|---|---|
 | `127.0.0.1` (local test host, 3 services) | 1–32767 | **6.73 s** | **0.34 s** | nmap 20× faster |

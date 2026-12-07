@@ -1,0 +1,125 @@
+{
+  "benchmark": "netprobe-discovery-and-detection-scanme",
+  "date": "2026-12-07",
+  "netprobe_version": "1.1.4",
+  "nmap_version": "7.80 (Ubuntu 22.04 package nmap, 7.91+dfsg1+really7.80+dfsg1-2build1)",
+  "environment": {
+    "os": "Ubuntu 22.04.5 LTS",
+    "kernel": "7.3.4",
+    "cpu": "1 vCPU, AMD EPYC 9655, shared with other container work",
+    "memory_gb": 2.0,
+    "python": "3.10.12",
+    "privileges": "unprivileged user for both tools",
+    "path_to_target_rtt_ms": 19.0
+  },
+  "target": {
+    "host": "scanme.nmap.org",
+    "ip": "45.33.32.156",
+    "authorization": "the host publishes that scanning with Nmap or other port scanners is authorized, and asks for no more than a few scans a day; the Nmap book caps it at about a dozen scans a day and excludes exploits and denial of service",
+    "known_services": {
+      "22": "OpenSSH 6.6.1p1 Ubuntu 2ubuntu2.13, banner withheld for a period after repeated connections",
+      "80": "Apache httpd 2.4.7 (Ubuntu), stable across every run",
+      "9929": "nping-echo, no signature in the NetProbe database",
+      "31337": "Ncat chat (users: nobody), no signature in the NetProbe database",
+      "443": "closed, connection refused",
+      "8443": "closed, connection refused"
+    }
+  },
+  "scope": {
+    "ports": [22, 80, 9929, 31337],
+    "all_ports_open": true,
+    "notes": "no closed or filtered ports in scope, so neither tool's negative classification was exercised"
+  },
+  "method": {
+    "discovery_repetitions": 3,
+    "discovery_runs_per_tool": 3,
+    "discovery_order": "alternated: nmap first in rounds 1 and 3, NetProbe first in round 2",
+    "detection_repetitions": 1,
+    "detection_order": "nmap first, then NetProbe, back to back",
+    "startup_floor_repetitions": 5,
+    "timing": "wall clock around the whole process, interpreter and loader start-up included",
+    "discovery_timing_resolution_s": 0.01
+  },
+  "commands": {
+    "discovery_nmap": "nmap -sT -Pn -n -p 22,80,9929,31337 scanme.nmap.org",
+    "discovery_netprobe": "netprobe scanme.nmap.org -p 22,80,9929,31337 -sT",
+    "detection_nmap": "nmap -sT -Pn -n -sV -p 22,80,9929,31337 scanme.nmap.org",
+    "detection_netprobe": "netprobe scanme.nmap.org -p 22,80,9929,31337 -sT -sV",
+    "startup_floor_nmap": "nmap --version",
+    "startup_floor_netprobe": "netprobe --version"
+  },
+  "discovery": {
+    "runs": [
+      {"tool": "nmap", "round": 1, "order": 1, "elapsed_s": 0.04, "open_ports": [22, 80, 9929, 31337]},
+      {"tool": "netprobe", "round": 1, "order": 2, "elapsed_s": 0.51, "open_ports": [22, 80, 9929, 31337]},
+      {"tool": "netprobe", "round": 2, "order": 1, "elapsed_s": 0.50, "open_ports": [22, 80, 9929, 31337]},
+      {"tool": "nmap", "round": 2, "order": 2, "elapsed_s": 0.03, "open_ports": [22, 80, 9929, 31337]},
+      {"tool": "nmap", "round": 3, "order": 1, "elapsed_s": 0.04, "open_ports": [22, 80, 9929, 31337]},
+      {"tool": "netprobe", "round": 3, "order": 2, "elapsed_s": 0.48, "open_ports": [22, 80, 9929, 31337]}
+    ],
+    "medians": {
+      "nmap": {"median_s": 0.04, "min_s": 0.03, "max_s": 0.04},
+      "netprobe": {"median_s": 0.50, "min_s": 0.48, "max_s": 0.51}
+    },
+    "open_port_agreement": {
+      "nmap": [22, 80, 9929, 31337],
+      "netprobe": [22, 80, 9929, 31337],
+      "agreed": true,
+      "false_positives": 0,
+      "runs_compared": 6
+    }
+  },
+  "startup_floor": {
+    "nmap": {"runs_s": [0.004, 0.002, 0.002, 0.002, 0.002], "median_s": 0.002, "min_s": 0.002, "max_s": 0.004},
+    "netprobe": {"runs_s": [0.518, 0.446, 0.457, 0.506, 0.500], "median_s": 0.500, "min_s": 0.446, "max_s": 0.518},
+    "interpretation": "NetProbe's discovery median equals its own start-up median on this host, because the console script imports scapy, rich and pyyaml before parsing arguments. At four ports and 20 ms RTT the scan itself is about one round trip for both tools, so the discovery difference is an import cost, not a scanning cost."
+  },
+  "detection": {
+    "nmap": {
+      "elapsed_s": 19.35,
+      "identified_ports": 4,
+      "ports": [
+        {"port": 22, "service": "ssh", "detail": "OpenSSH 6.6.1p1 Ubuntu 2ubuntu2.13 (Ubuntu Linux; protocol 2.0)"},
+        {"port": 80, "service": "http", "detail": "Apache httpd 2.4.7 ((Ubuntu))"},
+        {"port": 9929, "service": "nping-echo", "detail": "Nping echo"},
+        {"port": 31337, "service": "ssl/ncat-chat", "detail": "Ncat chat (users: nobody)"}
+      ]
+    },
+    "netprobe": {
+      "elapsed_s": 3.67,
+      "identified_ports": 1,
+      "achievable_ports_unthrottled": 2,
+      "ports": [
+        {"port": 22, "service": "ssh", "product": null, "version": null, "confidence": 30, "note": "port hint only; the target withheld the SSH banner at that moment"},
+        {"port": 80, "service": "http", "product": "Apache httpd", "version": "2.4.7", "confidence": 95},
+        {"port": 9929, "service": "unknown", "product": null, "version": null, "confidence": 0},
+        {"port": 31337, "service": "unknown", "product": null, "version": null, "confidence": 0}
+      ],
+      "confidence_note": "confidence is the score attached to the matching signature, not a measured probability"
+    },
+    "interpretation": "The two tools send different probes with different retry strategies. nmap's -sV runs a much deeper probe set; NetProbe sends a null probe plus at most one protocol probe per port. The time difference and the identification difference are the same fact."
+  },
+  "accuracy_observations": [
+    "Open-port agreement was 4 of 4 in every discovery round, six runs out of six.",
+    "Neither tool produced a false positive in this scope, which is weak evidence because all four ports in scope were open.",
+    "NetProbe's two unknown rows are correct behaviour: it has no signature for nping-echo or Ncat chat, and reports unknown rather than guessing from the port number.",
+    "NetProbe named Apache httpd 2.4.7 exactly as nmap did, from a single HTTP probe."
+  ],
+  "limitations": [
+    "One host, one network path, one day; nothing about other networks or hosts is implied.",
+    "Discovery times were recorded to 10 ms, coarse next to nmap's 30 to 40 ms result.",
+    "All four ports in scope were open, so neither tool's classification of closed or filtered ports was exercised.",
+    "Start-up dominates at four ports: NetProbe's Python imports cost about 0.5 s on this host.",
+    "nmap 7.80 was used, not the 7.95 in the README's benchmark; versions are not interchangeable between the two.",
+    "One detection round each way, nmap first. A single round cannot separate capability from the target's state.",
+    "Port 22 is skewed by target throttling, measured separately at 46 ms for the first connection, empty for the next two, and back after about 12 s of quiet.",
+    "Both tools ran unprivileged, so neither raw-socket path was measured.",
+    "One vCPU shared with other container work; absolute seconds are not a promise."
+  ],
+  "needs_rerunning_before_broader_claims": [
+    "Discovery with closed and filtered ports in scope and a wider port range, at full timing precision.",
+    "Detection repeated with the order reversed, at least three rounds each way.",
+    "The same comparison on a second host and a second network path.",
+    "Detection on a host not shared with other people, so a rate limiter does not decide the result."
+  ]
+}
