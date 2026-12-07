@@ -1,0 +1,4 @@
+# setuptools picks up tests/test*.py for the sdist by itself, but not the
+# throwaway certificate pair those tests need, which leaves a test suite that
+# cannot run from the sdist. Ship the pair so the suite is complete.
+recursive-include tests *.pem
