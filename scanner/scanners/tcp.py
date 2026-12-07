@@ -30,6 +30,17 @@ def check_raw_socket_privilege() -> bool:
         return False
 
 
+def syn_capture_filter(port: int) -> str:
+    """The BPF filter for one SYN probe's reply.
+
+    Without a filter scapy copies every packet on the interface up to Python
+    and discards the ones it did not want, which on a busy link is most of what
+    a SYN scan costs. The ICMP term stays because a closed port answers with an
+    ICMP unreachable, and that is what tells closed apart from filtered.
+    """
+    return f'tcp port {port} or icmp'
+
+
 def _is_self_connection(writer) -> bool:
     """True when a loopback connect() met one of our own outbound sockets.
 
@@ -140,6 +151,7 @@ class TCPSYNScanner(BaseScanner):
         self.has_scapy = SCAPY_AVAILABLE
         self.has_privilege = check_raw_socket_privilege()
         self.fallback_scanner = TCPConnectScanner(retries=retries)
+        self.use_capture_filter = True
         self.effective_technique = ScanTechnique.TCP_SYN if (self.has_scapy and self.has_privilege) else ScanTechnique.TCP_CONNECT
         if not self.has_scapy:
             logger.warning('Scapy is not installed. SYN scan will fallback to TCP Connect scan.')
@@ -179,6 +191,15 @@ class TCPSYNScanner(BaseScanner):
 
     def _scapy_syn_probe(self, host: str, port: int, timeout: float, sport: int):
         packet = IP(dst=host) / TCP(sport=sport, dport=port, flags='S')
+        if self.use_capture_filter:
+            try:
+                return sr1(packet, timeout=timeout, verbose=0, filter=syn_capture_filter(port))
+            except Exception as e:
+                # A BPF filter needs libpcap, or Npcap on Windows. Losing the
+                # filter is better than losing the scan, so drop it for the rest
+                # of the run and probe again rather than reporting a dead port.
+                logger.debug(f'Capture filter unavailable ({e}); continuing without one')
+                self.use_capture_filter = False
         return sr1(packet, timeout=timeout, verbose=0)
 
     def _scapy_send_rst(self, host: str, port: int, sport: int, seq: int) -> None:

@@ -3,7 +3,7 @@ import asyncio
 import sys
 from typing import List, Optional
 from . import __version__
-from .core import ScanOrchestrator
+from .core import LARGE_SCAN_WARNING, ScanOrchestrator
 from .models import ScanTechnique
 from .utils.log import setup_logging
 from .utils.ports import MAX_TOP_PORTS, parse_ports, get_top_ports
@@ -79,6 +79,12 @@ def main(args_list: Optional[List[str]]=None) -> None:
         technique = ScanTechnique.UDP
     # --tls-info asks for the TLS stage of service detection, so it implies -sV.
     service_detection = args.service_version or args.tls_info
+    probes = len(resolved_targets) * len(ports)
+    if probes > LARGE_SCAN_WARNING:
+        print(f'[!] Note: {len(resolved_targets):,} target(s) x {len(ports):,} port(s) is {probes:,} probes.', file=sys.stderr)
+        print('    That is a long run, not an error. Memory stays flat because probes go to a fixed', file=sys.stderr)
+        print('    pool of workers, so this will finish slowly rather than run out of room. Narrow the', file=sys.stderr)
+        print('    port list or split the targets if you did not mean to ask for this much.', file=sys.stderr)
     try:
         orchestrator = ScanOrchestrator(targets=resolved_targets, ports=ports, technique=technique, timing_level=args.timing, rate_limit=args.rate_limit, retries=args.retries, show_progress=True, service_detection=service_detection, tls_inspection=args.tls_info, timeout=args.timeout)
     except ValueError as e:

@@ -159,3 +159,29 @@ def test_rst_teardown_carries_the_acknowledgement(monkeypatch):
     scanner._scapy_send_rst('10.0.0.1', 22, 40000, 12345)
     assert sent['seq'] == 12345
     assert 'R' in sent['flags']
+
+
+def test_the_syn_probe_carries_a_capture_filter():
+    """Without a filter every packet on the interface reaches userspace."""
+    assert tcp_module.syn_capture_filter(22) == "tcp port 22 or icmp"
+
+
+def test_the_syn_probe_drops_the_filter_when_bpf_is_unavailable(monkeypatch):
+    """A missing libpcap must cost the filter, not the scan."""
+    calls = []
+
+    def fake_sr1(packet, **kwargs):
+        calls.append(kwargs)
+        if "filter" in kwargs:
+            raise OSError("cannot compile filter")
+        return "reply"
+
+    monkeypatch.setattr(tcp_module, "sr1", fake_sr1)
+    scanner = TCPSYNScanner()
+    scanner.has_scapy = True
+    scanner.has_privilege = True
+    assert scanner._scapy_syn_probe("10.0.0.1", 22, 1.0, 40000) == "reply"
+    assert scanner._scapy_syn_probe("10.0.0.1", 443, 1.0, 40001) == "reply"
+    assert calls[0]["filter"] == "tcp port 22 or icmp"
+    assert "filter" not in calls[1], "the filter was retried after failing once"
+    assert scanner.use_capture_filter is False

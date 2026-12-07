@@ -100,7 +100,7 @@ netprobe 10.0.0.0/24
 netprobe -iL targets.txt
 ```
 
-A line in a target file that is not a usable target is an error, not a silent skip: the scan stops and tells you which line. CIDRs are capped at 65,536 addresses and one run is capped at 250,000 probes, so a mistyped range is refused instead of eating the machine.
+A line in a target file that is not a usable target is an error, not a silent skip: the scan stops and tells you which line. CIDRs are capped at 65,536 addresses, so a mistyped range is refused instead of eating the machine. The target x port product is not capped: probes are fed to a fixed pool of workers, so a very large run is slow rather than fatal, and the CLI says so before it starts.
 
 **Ports**: list, range, or the most frequent ports.
 
@@ -204,9 +204,11 @@ pytest -q
 pytest -q --cov=scanner --cov-report=term-missing
 ```
 
-108 tests, 68% line coverage, no live traffic: the port, target and text sanitisers, the fingerprint matcher (including a malformed regex and the confidence ordering), the timing profiles, the connect scanner against a mocked `asyncio.open_connection` (open, refused, timeout with retries, the loopback self-connection case), the SYN response classifier, all four report formatters against hostile input, the CLI argument handling, and the orchestrator (fixed timeout, host delay once per host, effective technique, probe cap).
+129 tests, 82% line coverage: the port, target and text sanitisers, the fingerprint matcher (including a malformed regex and the confidence ordering), the timing profiles, the connect scanner against a mocked `asyncio.open_connection` (open, refused, timeout with retries, the loopback self-connection case), the SYN response classifier and its capture filter, all four report formatters against hostile input, the CLI argument handling, and the orchestrator (fixed timeout, host delay once per host, effective technique, worker pool concurrency, duplicate targets, concurrent detection).
 
-The paths that need a live peer (UDP probing, service detection against real services, TLS against a real certificate) are exercised by hand rather than by the suite. Everything else runs in CI on every push and pull request, on Python 3.10, 3.11 and 3.12, and the workflow also builds the wheel and fails if the signature database is missing from it.
+The paths that need a live peer run against one: `tests/test_live_paths.py` starts a UDP responder, an SSH banner server, an HTTP server and a TLS server on the loopback interface, and asserts what the scanner reports for each. That covers UDP open, closed and silent, service detection through both the null probe and a protocol probe, TLS certificate decoding including a subject alternative name that contains markup, and the detector's TLS fallback. The certificate pair in `tests/data` is a throwaway generated for those tests.
+
+Everything runs in CI on every push and pull request, on Python 3.10, 3.11 and 3.12, and the workflow also builds the wheel and fails if the signature database is missing from it.
 
 ---
 
@@ -269,13 +271,13 @@ A full 65,535-port connect sweep leaves tens of thousands of sockets in `TIME_WA
 
 ## Known limitations
 
-- **Service detection runs sequentially.** Open ports are fingerprinted one after another, so `-sV` on a host with many open ports is slower than it needs to be.
+- **Service detection stops at 16 ports at a time.** `-sV` fingerprints open ports concurrently, but the ceiling is 16, and `-T0` and `-T1` run it one port at a time on purpose.
 - **Protocol probes are port-gated.** The HTTP probe is only sent to ports 80, 8080, 8000, 8008, 8443, 8888, 3000, 5000 and 9000. A web server on an unusual port stays `unknown` even with `-sV`.
 - **UDP has three protocol-specific payloads.** Everything else gets 4 zero bytes, which many UDP services ignore, so expect `open|filtered` on most of them.
 - **Fingerprint depth.** A single null probe plus one protocol probe per port will not identify a service that needs a multi-step handshake.
-- **One run is bounded.** 65,536 targets per CIDR and 250,000 probes per run, because the scanner materialises its task list. Above that it refuses and tells you why. A bounded worker pool would remove the ceiling; it is on the roadmap.
+- **A very large run is slow, not fast.** There is no probe ceiling any more: probes are pulled from a bounded queue by a pool the size of the timing profile, so memory stays flat however many probes you ask for. 65,536 targets x 65,535 ports will still take days, and the CLI tells you the number before it starts.
 - **The scan is not stealthy.** Ports are probed in ascending order, the HTTP probe sends `User-Agent: NetProbe/1.0`, and there is no jitter or randomisation, so an IDS will see it and a person reading the log will recognise it. `-T0` and `-T1` slow it down; they do not disguise it.
-- **The SYN scanner's sniffer has no capture filter.** Replies are matched to the probe by port, but every packet still reaches userspace, which costs CPU on a busy host.
+- **The SYN scan needs libpcap for its capture filter.** It filters in the kernel (`tcp port N or icmp`), so a busy link does not flood userspace. Where the filter cannot be compiled the scanner drops it and keeps scanning unfiltered rather than failing the port.
 - **No IPv6, no host discovery, no OS detection, no script engine, no XML output.** See above.
 
 ---
@@ -292,6 +294,11 @@ Found while writing the benchmark, the tests and this review, then fixed:
 - **A SYN scan that fell back to connect still reported "Technique: TCP SYN".** The report now shows the technique that actually ran.
 - **The SYN scan counted any packet that arrived as an answer.** Replies are now matched to the probe by source and destination port, and the teardown RST carries the acknowledgement number instead of sequence zero.
 - **`-sT`, `-sS` and `-sU` could be combined** with the last one silently winning. They are now mutually exclusive.
+- **A hostname and its own address as two targets scanned the host twice**, and the second run of results overwrote the first, so a report could pair one host's ports with another's name. Targets are resolved first and each address is scanned once.
+- **One run was capped at 250,000 probes.** The cap refused big scans instead of running them; probes now stream to a bounded pool, so the cap is gone and memory stays flat.
+- **`-sV` fingerprinted open ports one at a time.** Detection now runs several ports at once, at most 16, and one port failing cannot take the rest of the results with it.
+- **`-sV` reused the port probe's timeout.** That timeout is measured from how fast a host completes a handshake, so it lands near 0.1 s at `-T4`, and a service that took 400 ms to say anything was reported `unknown`. Detection now gets the timing profile's maximum per attempt, or `--timeout` if you set one.
+- **The SYN sniffer accepted every packet on the interface.** It now filters in the kernel to the probe's reply and to ICMP.
 
 **Input handling**
 
@@ -308,7 +315,7 @@ Found while writing the benchmark, the tests and this review, then fixed:
 - **Terminal escape sequences from a banner reached the terminal**, including the ones that retitle a window or write the clipboard. Control characters are stripped where remote text enters the model.
 - **CSV cells could be spreadsheet formulas.** A `Server:` header beginning `=` was written as a live formula. Cells that start with `=`, `+`, `-` or `@` are prefixed.
 - **The HTML report was missing the TLS subject, issuer and SANs** because verification is disabled, so `getpeercert()` returned an empty dict and the panel showed a placeholder. The certificate is now decoded separately.
-- **JSON output listed ports in completion order**, which made two runs of the same scan diff badly. Ports are sorted.
+- **Reports listed ports in completion order**, which made two runs of the same scan diff badly. Ports are sorted in every format now.
 
 **Project hygiene**
 
@@ -325,12 +332,10 @@ Found while writing the benchmark, the tests and this review, then fixed:
 
 ## Roadmap
 
-1. Run service detection concurrently with a bounded semaphore.
-2. A bounded worker pool instead of a materialised task list, so the probe ceiling can go.
-3. A capture filter on the SYN scanner's sniffer.
-4. Per-probe port lists for HTTP and friends, so an unusual port still gets probed.
-5. IPv6 and host discovery.
-6. XML output, for people who already have parsers.
+1. Per-probe port lists for HTTP and friends, so an unusual port still gets probed.
+2. IPv6 and host discovery.
+3. XML output, for people who already have parsers.
+4. Coverage for the error paths that still need a hostile peer: a certificate that fails mid-handshake, a service that closes the connection between probes.
 
 ## Licence
 

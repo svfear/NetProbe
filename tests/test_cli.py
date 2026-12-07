@@ -59,11 +59,18 @@ def test_top_ports_out_of_range_is_a_clean_error(capsys):
     assert 'between 1 and 100' in capsys.readouterr().err
 
 
-def test_a_scan_above_the_probe_limit_is_refused_cleanly(capsys):
-    with pytest.raises(SystemExit) as excinfo:
-        cli.main(['10.0.0.0/16', '-p', '1-65535'])
-    assert excinfo.value.code == 1
-    assert 'above the' in capsys.readouterr().err
+def test_a_huge_scan_is_noted_before_it_starts_and_still_runs(monkeypatch, capsys):
+    """Regression: 65536 targets x 65535 ports used to be refused outright.
+
+    A run that big is slow, not fatal, so the CLI says what it is about to do
+    and starts. The stub orchestrator keeps the test from scanning a /16.
+    """
+    monkeypatch.setattr(cli, 'ScanOrchestrator', StubOrchestrator)
+    cli.main(['10.0.0.0/16', '-p', '1-65535'])
+    err = capsys.readouterr().err
+    assert 'probes' in err
+    assert 'long run, not an error' in err
+    assert StubOrchestrator.captured['targets']
 
 
 def test_a_bad_target_file_line_is_reported_not_skipped(tmp_path, capsys):
