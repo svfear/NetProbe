@@ -4,6 +4,8 @@
 
 ![NetProbe](https://raw.githubusercontent.com/svfear/NetProbe/main/netprobe-banner.png)
 
+An async Python port scanner and service fingerprinter for authorised testing.
+
 `async` · Python 3.10+ · TCP connect, TCP SYN (root), UDP · service fingerprinting · table / JSON / CSV / HTML output
 
 ## Install
@@ -358,6 +360,16 @@ Found while writing the benchmark, the tests and this review, then fixed:
 2. IPv6 and host discovery.
 3. XML output, for people who already have parsers.
 4. Coverage for the error paths that still need a hostile peer: a certificate that fails mid-handshake, a service that closes the connection between probes.
+
+## Contributing
+
+Issues and pull requests are welcome. The suite is the gate: `pip install -e ".[dev]"`, then `pytest -q`. CI runs the same suite on Python 3.10, 3.11 and 3.12, on every push and pull request.
+
+Adding a signature does not mean touching Python. Add a match rule to `scanner/data/fingerprints.yaml`: a pattern, a product and a confidence, plus a version group when the banner carries one. A service that needs its own request gets a new probe. Either way, add a test in the style of the existing ones that feeds it a realistic response.
+
+A pull request should change behaviour only with a test that fails before it and passes after, and should leave the four report formats and their escaping alone unless that is what it is about. Small commits are easier to review than one large one. Contributions are accepted under the MIT licence.
+
+For anything that could get someone hurt before it is fixed, do not open a public issue. Use the private advisory form described in [SECURITY.md](SECURITY.md), which also says what is in scope.
 
 ## Licence
 
