@@ -6,9 +6,23 @@
 
 `async` · Python 3.10+ · TCP connect, TCP SYN (root), UDP · service fingerprinting · table / JSON / CSV / HTML output
 
-![NetProbe demo](https://raw.githubusercontent.com/svfear/NetProbe/main/netprobe-demo.gif)
+## Install
 
-*A real run in a terminal: UDP without root, four reports from one scan, and a signature read straight out of the YAML file.*
+```bash
+pip install netprobe-scanner
+```
+
+![Install NetProbe](https://raw.githubusercontent.com/svfear/NetProbe/main/netprobe-install-demo.gif)
+
+A real install and a real scan: `pip install netprobe-scanner`, `netprobe --version`, then two ports on scanme.nmap.org.
+
+```bash
+netprobe scanme.nmap.org -p 22,80
+```
+
+The distribution is `netprobe-scanner`; the command you type is `netprobe`, and the import package is `scanner`.
+
+![NetProbe demo](https://raw.githubusercontent.com/svfear/NetProbe/main/netprobe-demo.gif)
 
 An async port scanner and service fingerprinter written in Python, built as a study in scan engineering: how a scanner paces itself, how it reads a banner, how it decides a port is open, closed or filtered, and how it reports what it found.
 
@@ -35,15 +49,7 @@ No OS fingerprinting. No host discovery (it scans every address you give it, lik
 
 ---
 
-## Install
-
-```bash
-pip install netprobe-scanner
-```
-
-Three names, on purpose: the distribution is `netprobe-scanner`, the command you type is `netprobe`, and the import package is `scanner`.
-
-From source, if you would rather build it yourself:
+**From source**, if you would rather build it yourself:
 
 ```bash
 git clone https://github.com/svfear/NetProbe.git
@@ -256,7 +262,7 @@ Both tools found the same open ports on both targets (localhost: 8080, 12222, 18
 
 ### One measurement artefact worth knowing
 
-A full 65,535-port connect sweep leaves tens of thousands of sockets in `TIME_WAIT`. If nmap runs immediately after such a sweep, it spends about a second waiting for source ports and reports ~1.2 s instead of its usual ~0.2 s. NetProbe closes its sockets gracefully and leaves them behind; nmap aborts them and does not. The table above uses steady-state numbers; the demo clip shows the 1.2 s case because nmap runs straight after a sweep in it.
+A full 65,535-port connect sweep leaves tens of thousands of sockets in `TIME_WAIT`. If nmap runs immediately after such a sweep, it spends about a second waiting for source ports and reports ~1.2 s instead of its usual ~0.2 s. NetProbe closes its sockets gracefully and leaves them behind; nmap aborts them and does not. The table above uses steady-state numbers.
 
 ### Where nmap still wins, and by how much
 
